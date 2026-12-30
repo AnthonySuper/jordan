@@ -82,9 +82,9 @@ main = hspec $ do
 
     it "generates safeLinks for OptionalJordanQuery and RequiredJordanQuery" $ do
       let lNone = show $ linkURI $ safeLink (Proxy @QueryLinkAPI) (Proxy @QueryLinkAPI) Nothing
-          lSome = show $ linkURI $ safeLink (Proxy @QueryLinkAPI) (Proxy @QueryLinkAPI) (Just (Item "bolt" 2))
+          lSome = show $ linkURI $ safeLink (Proxy @QueryLinkAPI) (Proxy @QueryLinkAPI) (Just (Item "bolt nut" 2))
           lReq = show $ linkURI $ safeLink (Proxy @ReqQueryLinkAPI) (Proxy @ReqQueryLinkAPI) (Item "bolt" 2)
       lNone `shouldBe` "items"
-      lSome `shouldBe` "items?q%5BitemName%5D=bolt&q%5BitemCount%5D=2"
+      lSome `shouldBe` "items?q%5BitemName%5D=bolt%20nut&q%5BitemCount%5D=2"
       lReq `shouldBe` "items?q%5BitemName%5D=bolt&q%5BitemCount%5D=2"
 #endif

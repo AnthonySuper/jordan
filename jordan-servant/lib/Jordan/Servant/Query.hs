@@ -53,7 +53,6 @@ import Jordan.Servant.Query.Render
     renderQueryAtKeyWith,
   )
 import Jordan.ToJSON.Class (ToJSON)
-import Network.HTTP.Types.URI (urlEncode)
 import Servant.API (HasLink (..), SBoolI, type (:>))
 import Servant.API.Modifiers (FoldRequired, Required, RequiredArgument, foldRequiredArgument)
 #if MIN_VERSION_servant(0,20,3)
@@ -113,7 +112,7 @@ instance
     where
       baseKey = T.pack (symbolVal (Proxy @baseStr))
       toParam (k, Nothing) = FlagParam (T.unpack (decodeUtf8 k))
-      toParam (k, Just v) = SingleParam (T.unpack (decodeUtf8 k)) (decodeUtf8 (urlEncode False v))
+      toParam (k, Just v) = SingleParam (T.unpack (decodeUtf8 k)) (decodeUtf8 v)
       addParams :: a -> Link
       addParams val = foldl' (flip addQueryParam) lnk (map toParam (renderQueryAtKey baseKey val))
 #endif
