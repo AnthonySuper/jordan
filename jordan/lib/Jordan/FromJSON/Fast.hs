@@ -207,8 +207,9 @@ instance JSONParser FastParser where
 
   parseTextConstant expected =
     let !expectedBS = encodeUtf8 expected
+        !isPlain = BS.all (\w -> w >= 32 && w /= 34 && w /= 92) expectedBS
      in FastParser $ \fpc addr# off# end# s ->
-          let !newOff# = parseTextConstant# fpc expectedBS expected addr# off# end#
+          let !newOff# = parseTextConstant# fpc isPlain expectedBS expected addr# off# end#
            in if isTrue# (newOff# <# 0#)
                 then (# s, -1#, unsafeCoerce# () #)
                 else (# s, newOff#, () #)

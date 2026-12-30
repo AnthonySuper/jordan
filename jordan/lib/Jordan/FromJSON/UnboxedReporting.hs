@@ -320,6 +320,7 @@ instance JSONParser ReportingParser where
 
   parseTextConstant expected =
     let !expectedBS = encodeUtf8 expected
+        !isPlain = BS.all (\w -> w >= 32 && w /= 34 && w /= 92) expectedBS
      in ReportingParser $ \fpc addr# off# end# s ->
           if isTrue# (off# >=# end#)
             then (# s, (# -1#, (# ErrorInvalidJSON | #) #) #)
@@ -327,7 +328,7 @@ instance JSONParser ReportingParser where
               if isTrue# (neWord# (byteAt# addr# off#) 34##)
                 then skipBadType JSONTypeText addr# off# end# s
                 else
-                  let !newOff# = parseTextConstant# fpc expectedBS expected addr# off# end#
+                  let !newOff# = parseTextConstant# fpc isPlain expectedBS expected addr# off# end#
                    in if isTrue# (newOff# >=# 0#)
                         then (# s, (# newOff#, (# | () #) #) #)
                         else case parseText# fpc addr# (off# +# 1#) end# of

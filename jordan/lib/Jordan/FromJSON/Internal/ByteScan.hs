@@ -563,21 +563,24 @@ parseHex4# addr# off# end#
 {-# INLINE parseHex4# #-}
 
 -- | Fast-path check for a specific expected JSON string constant (already UTF-8 encoded).
+-- @allowRawShortcut@ must only be True when @expectedBS@ contains no backslash,
+-- quote, or control byte (< 0x20), so a raw byte match cannot misinterpret escapes.
 -- Expects opening '"' at off#.
 -- Returns new offset after closing '"', or -1# if it didn't match (or invalid).
-parseTextConstant# :: ForeignPtrContents -> BS.ByteString -> T.Text -> Addr# -> Int# -> Int# -> Int#
-parseTextConstant# fpc expectedBS expectedTxt addr# off# end#
+parseTextConstant# :: ForeignPtrContents -> Bool -> BS.ByteString -> T.Text -> Addr# -> Int# -> Int# -> Int#
+parseTextConstant# fpc !allowRawShortcut expectedBS expectedTxt addr# off# end#
   | isTrue# (off# >=# end#) || isTrue# (neWord# (byteAt# addr# off#) 34##) = -1#
   | otherwise =
       let !keyStart# = off# +# 1#
           !(I# expLen#) = BS.length expectedBS
           !closeOff# = keyStart# +# expLen#
        in -- Fast path: raw bytes match directly AND followed by closing '"'
-          if isTrue# (closeOff# <# end#)
+          if allowRawShortcut
+            && isTrue# (closeOff# <# end#)
             && isTrue# (eqWord# (byteAt# addr# closeOff#) 34##)
             && bytesEqualAddrBS# addr# keyStart# expLen# expectedBS
             then closeOff# +# 1#
-            else -- Slow path: might be escaped (e.g. "\u0050olygon")
+            else -- Slow path: might be escaped (e.g. "\u0050olygon") or contain special chars
               case parseText# fpc addr# keyStart# end# of
                 (# newOff#, parsed #)
                   | isTrue# (newOff# >=# 0#) && parsed == expectedTxt -> newOff#
