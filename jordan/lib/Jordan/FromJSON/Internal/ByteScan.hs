@@ -357,7 +357,9 @@ parseText# fpc addr# startOff# end# = go startOff# 0##
                         then (# off# +# 1#, T.empty #)
                         else
                           if isTrue# (eqWord# (and# orBits# 0x80##) 0##)
-                            then (# off# +# 1#, asciiAddrToText addr# startOff# len# #)
+                            then
+                              let !txt = asciiAddrToText addr# startOff# len#
+                               in (# off# +# 1#, txt #)
                             else
                               let !bs = PS (ForeignPtr addr# fpc) (I# startOff#) (I# len#)
                                in case decodeUtf8' bs of
