@@ -11,6 +11,7 @@ module Main where
 import Control.DeepSeq (NFData)
 import Control.Monad (MonadPlus (mzero), guard)
 import Criterion.Main
+import Data.Aeson ((.=))
 import qualified Data.Aeson as A
 import Data.Bifunctor
 import qualified Data.ByteString as B
@@ -18,8 +19,10 @@ import qualified Data.ByteString.Char8 as BS8
 import Data.ByteString.Lazy (fromStrict, toStrict)
 import qualified Data.ByteString.Lazy as LBS
 import Data.Either (isRight)
+import qualified Data.Map.Strict as Map
 import Data.Proxy (Proxy (..))
 import Data.Text (Text)
+import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import GHC.Generics (Generic)
 import qualified Jordan as J
@@ -56,6 +59,123 @@ instance A.FromJSON ApiEvent where
       <*> o A..: "score"
       <*> o A..: "active"
       <*> o A..:? "note"
+
+instance J.ToJSON ApiEvent where
+  toJSON =
+    J.serializeObject $
+      J.divide
+        (\e -> (evId e, (evUser e, (evScore e, (evActive e, evNote e)))))
+        (J.serializeField "id")
+        ( J.divide
+            id
+            (J.serializeField "user")
+            ( J.divide
+                id
+                (J.serializeField "score")
+                ( J.divide
+                    id
+                    (J.serializeField "active")
+                    (J.serializeJust "note" J.toJSON)
+                )
+            )
+        )
+  {-# INLINE toJSON #-}
+
+instance A.ToJSON ApiEvent where
+  toJSON e =
+    A.object $
+      [ "id" .= evId e,
+        "user" .= evUser e,
+        "score" .= evScore e,
+        "active" .= evActive e
+      ]
+        ++ maybe [] (\n -> ["note" .= n]) (evNote e)
+  toEncoding e =
+    A.pairs $
+      "id" .= evId e
+        <> "user" .= evUser e
+        <> "score" .= evScore e
+        <> "active" .= evActive e
+        <> foldMap ("note" .=) (evNote e)
+  {-# INLINE toEncoding #-}
+
+data GenericEvent = GenericEvent
+  { geId :: !Int,
+    geUser :: !Text,
+    geScore :: !Double,
+    geActive :: !Bool,
+    geNote :: !(Maybe Text)
+  }
+  deriving (Show, Eq, Generic)
+  deriving anyclass (NFData, J.FromJSON, J.ToJSON)
+
+aesonGenericOpts :: A.Options
+aesonGenericOpts = A.defaultOptions {A.omitNothingFields = True}
+
+instance A.ToJSON GenericEvent where
+  toJSON = A.genericToJSON aesonGenericOpts
+  toEncoding = A.genericToEncoding aesonGenericOpts
+  {-# INLINE toEncoding #-}
+
+instance A.FromJSON GenericEvent where
+  parseJSON = A.genericParseJSON aesonGenericOpts
+
+mkGenericEvents :: Int -> [GenericEvent]
+mkGenericEvents n =
+  [ GenericEvent
+      { geId = i,
+        geUser = "user_" <> T.pack (show i),
+        geScore = fromIntegral i * 1.25,
+        geActive = even i,
+        geNote = if i `mod` 3 == 0 then Just "some note text" else Nothing
+      }
+    | i <- [1 .. n]
+  ]
+
+mkEventMap :: Int -> Map.Map Text ApiEvent
+mkEventMap n =
+  Map.fromList
+    [ ( "event_" <> T.pack (show i),
+        ApiEvent
+          { evId = i,
+            evUser = "user_" <> T.pack (show i),
+            evScore = fromIntegral i * 1.25,
+            evActive = even i,
+            evNote = if i `mod` 3 == 0 then Just "some note text" else Nothing
+          }
+      )
+      | i <- [1 .. n]
+    ]
+
+data UserRecord = UserRecord
+  { urId :: !Int,
+    urName :: !Text,
+    urEmail :: !Text,
+    urAdmin :: !Bool,
+    urBio :: !(Maybe Text)
+  }
+  deriving (Show, Eq, Generic)
+  deriving anyclass (NFData, J.FromJSON, J.ToJSON)
+
+instance A.ToJSON UserRecord where
+  toJSON = A.genericToJSON aesonGenericOpts
+  toEncoding = A.genericToEncoding aesonGenericOpts
+  {-# INLINE toEncoding #-}
+
+instance A.FromJSON UserRecord where
+  parseJSON = A.genericParseJSON aesonGenericOpts
+
+mkUserRecords :: Int -> [UserRecord]
+mkUserRecords n =
+  [ UserRecord
+      { urId = i,
+        urName = "user_" <> T.pack (show i),
+        urEmail = "user_" <> T.pack (show i) <> "@example.com",
+        urAdmin = even i,
+        urBio = if i `mod` 3 == 0 then Just "software engineer" else Nothing
+      }
+    | i <- [1 .. n]
+  ]
 
 mkEventsJSON :: Bool -> Int -> B.ByteString
 mkEventsJSON withExtra n =
@@ -176,6 +296,29 @@ makeBenchBS label bs p =
       ++ benchAtto p nf bs
       ++ benchAeson p bs
 
+verifyToJSON :: (Eq p, Show p, A.FromJSON p, A.ToJSON p, J.FromJSON p, J.ToJSON p) => String -> p -> IO ()
+verifyToJSON label val = do
+  let jBS = toStrict $ J.toJSONViaBuilder val
+      aBS = toStrict $ A.encode val
+  case (A.decodeStrict' jBS, J.parseFast jBS, A.decodeStrict' aBS) of
+    (Just aFromJ, Right jFromJ, Just aFromA)
+      | aFromJ == val && jFromJ == val && aFromA == val -> pure ()
+      | otherwise -> error $ label <> " (ToJSON): round-trip mismatch!"
+    _ -> error $ label <> " (ToJSON): failed to decode serialized output!"
+
+makeEncodeBench ::
+  (A.ToJSON p, J.ToJSON p, NFData p) =>
+  String ->
+  p ->
+  Benchmark
+makeEncodeBench label val =
+  bgroup
+    ("ToJSON: " <> label)
+    [ bench "Jordan toJSONViaBuilder (nf)" $ nf J.toJSONViaBuilder val,
+      bench "Aeson encode / toEncoding (nf)" $ nf A.encode val,
+      bench "Aeson encode via Value (nf)" $ nf (A.encode . A.toJSON) val
+    ]
+
 main :: IO ()
 main = do
   us <- B.readFile "data/us-states.json"
@@ -186,10 +329,25 @@ main = do
   verifyEqual "Object field with lots of extra keys" tmk (Proxy :: Proxy OnlyWanted)
   verifyEqual "500 API events (no extra keys)" eventsExact (Proxy :: Proxy [ApiEvent])
   verifyEqual "500 API events (with extra keys)" eventsExtra (Proxy :: Proxy [ApiEvent])
+  let !fc = either error id (J.parseFast us :: Either String FeatureCollection)
+      !events = either error id (J.parseFast eventsExact :: Either String [ApiEvent])
+      !genEvents = mkGenericEvents 500
+      !eventMap = mkEventMap 200
+      !users = mkUserRecords 500
+  verifyToJSON "GeoJSON of US States" fc
+  verifyToJSON "500 API events" events
+  verifyToJSON "500 Generic events" genEvents
+  verifyToJSON "200-entry Map Text ApiEvent" eventMap
+  verifyToJSON "500 Generic users (Int/Text/Bool)" users
   defaultMain $
     makeBench "GeoJSON of US States" "data/us-states.json" (Proxy :: Proxy FeatureCollection)
       <> makeBench "Object field with lots of extra keys" "data/too-many-keys.json" (Proxy :: Proxy OnlyWanted)
       <> [ makeBenchBS "500 API events (no extra keys)" eventsExact (Proxy :: Proxy [ApiEvent]),
-           makeBenchBS "500 API events (with extra keys)" eventsExtra (Proxy :: Proxy [ApiEvent])
+           makeBenchBS "500 API events (with extra keys)" eventsExtra (Proxy :: Proxy [ApiEvent]),
+           makeEncodeBench "GeoJSON of US States" fc,
+           makeEncodeBench "500 API events (hand-written)" events,
+           makeEncodeBench "500 Generic events (deriving Generic)" genEvents,
+           makeEncodeBench "500 Generic users (Int/Text/Bool)" users,
+           makeEncodeBench "200-entry Map Text ApiEvent" eventMap
          ]
 

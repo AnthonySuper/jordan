@@ -52,6 +52,7 @@ class (Contravariant f) => Selectable f where
 
 selected :: (Selectable f) => f lhs -> f rhs -> f (Either lhs rhs)
 selected = select id
+{-# INLINE selected #-}
 
 -- | An abstract representation of how to serialize a JSON object.
 -- Since serializing is the exact opposite of parsing, we have to be
@@ -74,6 +75,7 @@ class (Divisible f, Representational f) => JSONObjectSerializer f where
     f a
   serializeField :: (ToJSON a) => Text -> f a
   serializeField t = serializeFieldWith t toJSON
+  {-# INLINE serializeField #-}
   serializeDescribeFieldWith ::
     -- | Field key to serialize.
     Text ->
@@ -83,6 +85,7 @@ class (Divisible f, Representational f) => JSONObjectSerializer f where
     (forall valueSerializer. JSONSerializer valueSerializer => valueSerializer a) ->
     f a
   serializeDescribeFieldWith t _ = serializeFieldWith t
+  {-# INLINE serializeDescribeFieldWith #-}
 
   -- | Write if we have Just a value. Do not add the field otherwise.
   serializeJust ::
@@ -101,6 +104,7 @@ class (Divisible f, Representational f) => JSONTupleSerializer f where
   serializeItem ::
     (ToJSON a) => f a
   serializeItem = serializeItemWith toJSON
+  {-# INLINE serializeItem #-}
 
 -- | An abstract representation of how to serialize a Haskell value into JSON.
 class (Selectable f, Representational f) => JSONSerializer f where
@@ -127,6 +131,22 @@ class (Selectable f, Representational f) => JSONSerializer f where
     f any
   serializeNumber ::
     f Scientific
+  serializeInt ::
+    f Int
+  serializeInt = contramap fromIntegral serializeNumber
+  {-# INLINE serializeInt #-}
+  serializeInteger ::
+    f Integer
+  serializeInteger = contramap fromInteger serializeNumber
+  {-# INLINE serializeInteger #-}
+  serializeFloat ::
+    f Float
+  serializeFloat = contramap realToFrac serializeNumber
+  {-# INLINE serializeFloat #-}
+  serializeDouble ::
+    f Double
+  serializeDouble = contramap realToFrac serializeNumber
+  {-# INLINE serializeDouble #-}
   serializeBool ::
     f Bool
   serializeTuple ::
@@ -143,6 +163,7 @@ class (Selectable f, Representational f) => JSONSerializer f where
     f a ->
     f a
   nameSerializer _ a = a
+  {-# INLINE nameSerializer #-}
 
 -- | A class to provide the canonical way to encode a JSON.
 --
@@ -171,6 +192,7 @@ class (Selectable f, Representational f) => JSONSerializer f where
 -- 'Jordan.FromJSON.Class.FromJSON'.
 class ToJSON v where
   toJSON :: (forall f. (JSONSerializer f) => f v)
+  {-# INLINE toJSON #-}
   default toJSON :: (Generic v, GToJSON (Rep v), Typeable v) => (JSONSerializer f) => f v
   toJSON = contramap from $ gToJSON defaultToJSONOptions {toJSONBaseName = fq}
     where
@@ -180,18 +202,23 @@ instance (Generic a, GToJSON (Rep a), Typeable a, SpecifiesToJSONOptions options
   toJSON = contramap getWithOptions . contramap from $ gToJSON (specifiedToJSONOptions @options) {toJSONBaseName = fq}
     where
       fq = T.unpack $ fullyQualifyName $ typeRep (Proxy :: Proxy a)
+  {-# INLINE toJSON #-}
 
 instance ToJSON () where
   toJSON = serializeNull
+  {-# INLINE toJSON #-}
 
 instance ToJSON Text where
   toJSON = serializeText
+  {-# INLINE toJSON #-}
 
 instance ToJSON Scientific where
   toJSON = serializeNumber
+  {-# INLINE toJSON #-}
 
 instance {-# OVERLAPPABLE #-} (ToJSON a) => ToJSON [a] where
   toJSON = serializeArray
+  {-# INLINE toJSON #-}
 
 -- | Nothings get serialized as null.
 instance (ToJSON a) => ToJSON (Maybe a) where
@@ -199,27 +226,35 @@ instance (ToJSON a) => ToJSON (Maybe a) where
     where
       find Nothing = Left ()
       find (Just a) = Right a
+  {-# INLINE toJSON #-}
 
 instance (ToJSON lhs, ToJSON rhs) => ToJSON (Either lhs rhs) where
   toJSON = select id toJSON toJSON
+  {-# INLINE toJSON #-}
 
 instance ToJSON Bool where
   toJSON = serializeBool
+  {-# INLINE toJSON #-}
 
 instance ToJSON Int where
-  toJSON = contramap fromIntegral serializeNumber
+  toJSON = serializeInt
+  {-# INLINE toJSON #-}
 
 instance ToJSON Integer where
-  toJSON = contramap fromInteger serializeNumber
+  toJSON = serializeInteger
+  {-# INLINE toJSON #-}
 
 instance ToJSON Float where
-  toJSON = contramap realToFrac serializeNumber
+  toJSON = serializeFloat
+  {-# INLINE toJSON #-}
 
 instance ToJSON Double where
-  toJSON = contramap realToFrac serializeNumber
+  toJSON = serializeDouble
+  {-# INLINE toJSON #-}
 
 instance {-# OVERLAPPING #-} ToJSON String where
   toJSON = contramap T.pack serializeText
+  {-# INLINE toJSON #-}
 
 instance forall a. (ToJSON a, Typeable a) => ToJSON (Ratio.Ratio a) where
   toJSON =
@@ -260,17 +295,21 @@ instance (ToJSON a) => ToJSON (Semi.Product a) where
 
 instance (ToJSON a) => ToJSON (Map.Map Text a) where
   toJSON = contramap Map.toList $ serializeDictionary toJSON
+  {-# INLINE toJSON #-}
 
 instance (ToJSON a) => ToJSON (Map.Map Integer a) where
   toJSON = contramap (fmap toTextKey . Map.toList) $ serializeDictionary toJSON
     where
       toTextKey (key, value) = (pack $ show key, value)
+  {-# INLINE toJSON #-}
 
 instance (ToJSON a) => ToJSON (NE.NonEmpty a) where
   toJSON = contramap NE.toList serializeArray
+  {-# INLINE toJSON #-}
 
 instance (ToJSON a) => ToJSON (Set.Set a) where
   toJSON = contramap Set.toList serializeArray
+  {-# INLINE toJSON #-}
 
 data ToJSONOptions = ToJSONOptions
   { toJSONEncodeSums :: SumTypeEncoding,
@@ -282,18 +321,21 @@ data ToJSONOptions = ToJSONOptions
 defaultToJSONOptions :: ToJSONOptions
 defaultToJSONOptions =
   ToJSONOptions TagInField "" id True
+{-# INLINE defaultToJSONOptions #-}
 
 class SpecifiesToJSONOptions (a :: [*]) where
   specifiedToJSONOptions :: ToJSONOptions
 
 instance SpecifiesToJSONOptions '[] where
   specifiedToJSONOptions = defaultToJSONOptions
+  {-# INLINE specifiedToJSONOptions #-}
 
 instance
   (SpecifiesToJSONOptions xs) =>
   SpecifiesToJSONOptions (OmitNothingFields ': xs)
   where
   specifiedToJSONOptions = (specifiedToJSONOptions @xs) {toJSONOmitNothingFields = True}
+  {-# INLINE specifiedToJSONOptions #-}
 
 instance
   (SpecifiesToJSONOptions xs) =>
@@ -301,6 +343,7 @@ instance
   where
   specifiedToJSONOptions =
     (specifiedToJSONOptions @xs) {toJSONOmitNothingFields = False}
+  {-# INLINE specifiedToJSONOptions #-}
 
 class GToJSON v where
   gToJSON :: (JSONSerializer s) => ToJSONOptions -> s (v a)
@@ -308,11 +351,13 @@ class GToJSON v where
 -- | Top-level metadata is ignored.
 instance (ToJSON c) => GToJSON (K1 i c) where
   gToJSON _ = contramap (\(K1 a) -> a) toJSON
+  {-# INLINE gToJSON #-}
 
 -- | Datatype metadata: we name the overall datatype with the baseName
 -- passed in the options, then serialize the inner information.
 instance (GToJSON f, Datatype t) => GToJSON (D1 t f) where
   gToJSON opts = nameSerializer (T.pack $ toJSONBaseName opts) $ contramap (\(M1 a) -> a) $ gToJSON opts
+  {-# INLINE gToJSON #-}
 
 -- | Serialize out a no-argument constructor via a string value of its name.
 -- This allows us to serialize out enum keys more easily.
@@ -323,9 +368,11 @@ instance {-# OVERLAPS #-} (KnownSymbol name) => GToJSON (C1 (MetaCons name fixit
     serializeTextConstant (T.pack connNameS)
     where
       connNameS = symbolVal (Proxy :: Proxy name)
+  {-# INLINE gToJSON #-}
 
 instance {-# OVERLAPS #-} (KnownSymbol name) => GToJSON (PartOfSum (C1 (MetaCons name fixity 'False) U1)) where
   gToJSON = contramap getPartOfSum . gToJSON
+  {-# INLINE gToJSON #-}
 
 -- | IF we have a constructor with arguments, but not selectors, then
 -- we serialize as a tuple.
@@ -333,6 +380,7 @@ instance {-# OVERLAPPABLE #-} (GToJSONTuple inner, Constructor (MetaCons n s 'Fa
   gToJSON opts =
     contramap (\(M1 a) -> a) $
       serializeTuple $ gToJSONTuple opts
+  {-# INLINE gToJSON #-}
 
 -- | If we have a constructor with arguments AND selectors (IE, a record), then
 -- we serialize out a JSON object.
@@ -343,10 +391,12 @@ instance {-# OVERLAPPABLE #-} (GToJSONObject inner, Constructor (MetaCons n s 'T
         gToJSONObject opts
     where
       name = T.pack $ toJSONBaseName opts <> "." <> conName (undefined :: C1 (MetaCons n s 'True) inner a)
+  {-# INLINE gToJSON #-}
 
 -- | If we have a single-argument constructor with no selectors, we want to just parse it directly.
 instance {-# OVERLAPS #-} (ToJSON i) => GToJSON (C1 (MetaCons n s 'False) (S1 (MetaSel 'Nothing su ss ds) (Rec0 i))) where
   gToJSON _ = contramap (\(M1 (M1 (K1 s))) -> s) toJSON
+  {-# INLINE gToJSON #-}
 
 -- | When rendering a sum type, and this is NOT an enum value, render via
 -- the sum encoding option the user provided.
@@ -367,11 +417,13 @@ instance {-# OVERLAPPABLE #-} (Constructor t, GToJSON (C1 t f)) => GToJSON (Part
               (serializeFieldWith "value" $ gToJSON opts)
       objName = T.pack (toJSONBaseName opts) <> "." <> cn <> ".Output"
       cn = T.pack $ conName (undefined :: C1 t f a)
+  {-# INLINE gToJSON #-}
 
 sumToEither :: (l :+: r) a -> Either (l a) (r a)
 sumToEither f = case f of
   L1 a -> Left a
   R1 a -> Right a
+{-# INLINE sumToEither #-}
 
 -- | If we can serialize out both sides of a sum-type, we can serialize out the sum type.
 instance forall l r. (GToJSON (PartOfSum l), GToJSON (PartOfSum r)) => GToJSON (l :+: r) where
@@ -381,12 +433,15 @@ instance forall l r. (GToJSON (PartOfSum l), GToJSON (PartOfSum r)) => GToJSON (
       sumToEither
       (contramap MkPartOfSum $ gToJSON opts)
       (contramap MkPartOfSum $ gToJSON opts)
+  {-# INLINE gToJSON #-}
 
 instance (GToJSON (PartOfSum l), GToJSON (PartOfSum r)) => GToJSON (PartOfSum (l :+: r)) where
   gToJSON opts = contramap getPartOfSum (gToJSON opts)
+  {-# INLINE gToJSON #-}
 
 instance GToJSON V1 where
   gToJSON _ = giveUp (error "how the hell did you construct a void data type?")
+  {-# INLINE gToJSON #-}
 
 -- | Type class for generically converting to a JSON object.
 -- We can do this if all the fields under a constructor are named.
@@ -397,6 +452,7 @@ instance {-# OVERLAPPABLE #-} (GToJSON f, KnownSymbol selector) => GToJSONObject
   gToJSONObject o =
     contramap (\(M1 a) -> a) $
       serializeFieldWith (T.pack $ symbolVal (Proxy :: Proxy selector)) (gToJSON o)
+  {-# INLINE gToJSONObject #-}
 
 instance {-# OVERLAPS #-} (ToJSON a, KnownSymbol selector) => GToJSONObject (S1 (MetaSel (Just selector) su ss ds) (Rec0 (Maybe a))) where
   gToJSONObject o = contramap map fieldWriter
@@ -406,11 +462,13 @@ instance {-# OVERLAPS #-} (ToJSON a, KnownSymbol selector) => GToJSONObject (S1 
         | otherwise = serializeFieldWith name toJSON
       map (M1 (K1 a)) = a
       name = T.pack $ symbolVal (Proxy :: Proxy selector)
+  {-# INLINE gToJSONObject #-}
 
 instance (GToJSONObject lhs, GToJSONObject rhs) => GToJSONObject (lhs :*: rhs) where
   gToJSONObject o = divide div (gToJSONObject o) (gToJSONObject o)
     where
       div (a :*: b) = (a, b)
+  {-# INLINE gToJSONObject #-}
 
 class GToJSONTuple v where
   gToJSONTuple :: (JSONTupleSerializer f) => ToJSONOptions -> f (v a)
@@ -419,8 +477,10 @@ instance (GToJSONTuple lhs, GToJSONTuple rhs) => GToJSONTuple (lhs :*: rhs) wher
   gToJSONTuple o = divide div (gToJSONTuple o) (gToJSONTuple o)
     where
       div (a :*: b) = (a, b)
+  {-# INLINE gToJSONTuple #-}
 
 instance (GToJSON f) => GToJSONTuple (S1 (MetaSel Nothing su ss ds) f) where
   gToJSONTuple o =
     contramap (\(M1 a) -> a) $
       serializeItemWith (gToJSON o)
+  {-# INLINE gToJSONTuple #-}
