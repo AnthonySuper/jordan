@@ -138,7 +138,13 @@ skipNumber# addr# startOff# end# =
         else
           let !firstDigit# = byteAt# addr# off0#
            in if isTrue# (eqWord# firstDigit# 48##)
-                then afterInt (off0# +# 1#)
+                then
+                  let !o1# = off0# +# 1#
+                   in if isTrue# (o1# <# end#)
+                        && isTrue# (geWord# (byteAt# addr# o1#) 48##)
+                        && isTrue# (leWord# (byteAt# addr# o1#) 57##)
+                        then -1#
+                        else afterInt o1#
                 else
                   if isTrue# (geWord# firstDigit# 49##) && isTrue# (leWord# firstDigit# 57##)
                     then afterInt (skipDigits (off0# +# 1#))
@@ -553,7 +559,13 @@ parseDouble# addr# startOff# end#
             else
               let !d0# = byteAt# addr# o0#
                in if isTrue# (eqWord# d0# 48##)
-                    then afterInt neg (o0# +# 1#) 0# 0#
+                    then
+                      let !o1# = o0# +# 1#
+                       in if isTrue# (o1# <# end#)
+                            && isTrue# (geWord# (byteAt# addr# o1#) 48##)
+                            && isTrue# (leWord# (byteAt# addr# o1#) 57##)
+                            then (# -1#, 0.0## #)
+                            else afterInt neg o1# 0# 0#
                     else
                       if isTrue# (geWord# d0# 49##) && isTrue# (leWord# d0# 57##)
                         then scanInt neg (o0# +# 1#) (word2Int# (minusWord# d0# 48##)) 1#
@@ -648,7 +660,13 @@ parseInt# addr# startOff# end#
             else
               let !d0# = byteAt# addr# o0#
                in if isTrue# (eqWord# d0# 48##)
-                    then checkEnd neg (o0# +# 1#) 0#
+                    then
+                      let !o1# = o0# +# 1#
+                       in if isTrue# (o1# <# end#)
+                            && isTrue# (geWord# (byteAt# addr# o1#) 48##)
+                            && isTrue# (leWord# (byteAt# addr# o1#) 57##)
+                            then (# -1#, 0# #)
+                            else checkEnd neg o1# 0#
                     else
                       if isTrue# (geWord# d0# 49##) && isTrue# (leWord# d0# 57##)
                         then scanDigits neg (o0# +# 1#) (word2Int# (minusWord# d0# 48##)) 1#
@@ -705,7 +723,13 @@ parseScientific# fpc addr# startOff# end#
             else
               let !d0# = byteAt# addr# o0#
                in if isTrue# (eqWord# d0# 48##)
-                    then afterInt neg (o0# +# 1#) 0
+                    then
+                      let !o1# = o0# +# 1#
+                       in if isTrue# (o1# <# end#)
+                            && isTrue# (geWord# (byteAt# addr# o1#) 48##)
+                            && isTrue# (leWord# (byteAt# addr# o1#) 57##)
+                            then (# -1#, 0 #)
+                            else afterInt neg o1# 0
                     else
                       if isTrue# (geWord# d0# 49##) && isTrue# (leWord# d0# 57##)
                         then scanIntFast neg o0# (o0# +# 1#) (word2Int# (minusWord# d0# 48##)) 1#
