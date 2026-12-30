@@ -10,9 +10,12 @@
 --
 -- Instead of building a lazy O(N!) permutation tree that backtracks on every
 -- key, we inspect the static 'ObjectPlan' once and compile it into a flat
--- field table + open-addressed hash table (for >8 fields) + slot constructor.
+-- field table + open-addressed hash table (for >8 fields) + typed slot runners.
 module Jordan.FromJSON.Internal.ObjectTable
-  ( FieldSpec (..),
+  ( FieldMeta (..),
+    SlotAction (..),
+    PartialTree (..),
+    PartialObj (..),
     ObjectPlan (..),
     CompiledObject (..),
     SmallArr (..),
@@ -21,8 +24,9 @@ module Jordan.FromJSON.Internal.ObjectTable
     compileObjectPlan,
     lookupFieldAddr#,
     lookupFieldBS#,
-    indexFieldSpec,
-    newSlotArray#,
+    indexFieldMeta,
+    initObjectSlots#,
+    evalPartial,
   )
 where
 
@@ -37,61 +41,146 @@ import Jordan.FromJSON.Internal.ByteScan (bytesEqualAddrBS#, hashBS)
 -- | Boxed wrapper around 'SmallArray#'.
 data SmallArr a = SmallArr (SmallArray# a)
 
--- | Metadata and parser for a single expected object field.
-data FieldSpec p
+-- | Static metadata for a single expected object field.
+data FieldMeta = FieldMeta
+  { fmName :: !T.Text,
+    fmNameUtf8 :: !BS.ByteString,
+    fmHash :: !Word,
+    fmSlot :: !Int,
+    fmIsRequired :: !Bool
+  }
+
+-- | Type-safe per-parse slot runner: parses a field value and writes it into
+-- its typed 'MutVar#'. No 'unsafeCoerce#' required.
+data SlotAction p s
   = forall a.
-    FieldSpec
-      { fieldName :: !T.Text,
-        fieldNameUtf8 :: !BS.ByteString,
-        fieldHash :: !Word,
-        fieldSlot :: !Int,
-        fieldDefault :: !(Maybe a),
-        fieldParser :: p a
+    SlotAction
+      { saName :: !T.Text,
+        saParser :: p a,
+        saWrite :: a -> State# s -> State# s
       }
+
+-- | Pure typed partial object tree (GADT indexed by raw tuple of field values).
+data PartialTree p b where
+  PTUnit :: PartialTree p ()
+  PTLeaf :: !Int -> !(Maybe b) -> p b -> PartialTree p b
+  PTPair :: !Int -> PartialTree p l -> PartialTree p r -> PartialTree p (l, r)
+
+evalPartialTree :: PartialTree p b -> b
+evalPartialTree PTUnit = ()
+evalPartialTree (PTLeaf _ (Just v) _) = v
+evalPartialTree (PTLeaf _ Nothing _) = error "ObjectTable: missing required field"
+evalPartialTree (PTPair _ l r) = (evalPartialTree l, evalPartialTree r)
+
+-- | Coyoneda-wrapped partial object tree so @a@ has representational role
+-- (required by 'JSONObjectParser's 'Coercible' superclass).
+data PartialObj p a = forall b. PartialObj (b -> a) (PartialTree p b)
+
+type role PartialObj nominal representational
+
+evalPartial :: PartialObj p a -> a
+evalPartial (PartialObj f t) = f (evalPartialTree t)
+
+newtype SlotInit p a = SlotInit
+  { runSlotInit ::
+      forall s.
+      SmallMutableArray# s (SlotAction p s) ->
+      State# s ->
+      (# State# s, State# s -> (# State# s, a #) #)
+  }
+
+type role SlotInit nominal representational
 
 type role ObjectPlan nominal representational
 
--- | Applicative builder that collects expected fields and constructs a
--- slot-indexed record builder.
+-- | Applicative builder that collects expected fields and constructs both
+-- a typed per-parse 'MutVar#' initializer and a pure 'PartialObj' tree.
 newtype ObjectPlan p a = ObjectPlan
-  { runObjectPlan :: Int -> (Int, [FieldSpec p] -> [FieldSpec p], SmallArray# Any -> a)
+  { runObjectPlan ::
+      Int ->
+      ( Int,
+        [FieldMeta] -> [FieldMeta],
+        PartialObj p a,
+        SlotInit p a
+      )
   }
 
 instance Functor (ObjectPlan p) where
   fmap f (ObjectPlan g) = ObjectPlan $ \n ->
     case g n of
-      (n', fs, build) -> (n', fs, \arr -> f (build arr))
+      (n', fs, PartialObj h t, SlotInit initFn) ->
+        ( n',
+          fs,
+          PartialObj (f . h) t,
+          SlotInit $ \marr# s0 ->
+            case initFn marr# s0 of
+              (# s1, readA #) ->
+                (# s1, \st -> case readA st of (# st', a #) -> (# st', f a #) #)
+        )
   {-# INLINE fmap #-}
 
 instance Applicative (ObjectPlan p) where
-  pure x = ObjectPlan $ \n -> (n, id, \_ -> x)
+  pure x = ObjectPlan $ \n ->
+    (n, id, PartialObj (const x) PTUnit, SlotInit (\_ s -> (# s, \st -> (# st, x #) #)))
   {-# INLINE pure #-}
   ObjectPlan gf <*> ObjectPlan ga = ObjectPlan $ \n ->
-    let !(n1, fs1, buildF) = gf n
-        !(n2, fs2, buildA) = ga n1
-     in (n2, fs1 . fs2, \arr -> buildF arr (buildA arr))
+    case gf n of
+      (n1, fs1, PartialObj hF tF, SlotInit initF) ->
+        case ga n1 of
+          (n2, fs2, PartialObj hA tA, SlotInit initA) ->
+            ( n2,
+              fs1 . fs2,
+              PartialObj (\(l, r) -> hF l (hA r)) (PTPair n1 tF tA),
+              SlotInit $ \marr# s0 ->
+                case initF marr# s0 of
+                  (# s1, readF #) ->
+                    case initA marr# s1 of
+                      (# s2, readA #) ->
+                        let readBoth st0 =
+                              case readF st0 of
+                                (# st1, f #) ->
+                                  case readA st1 of
+                                    (# st2, a #) -> (# st2, f a #)
+                         in (# s2, readBoth #)
+            )
   {-# INLINE (<*>) #-}
 
 planField :: T.Text -> p a -> ObjectPlan p a
-planField !name !parser = ObjectPlan $ \slot ->
+planField !name parser = ObjectPlan $ \slot ->
   let !utf8 = encodeUtf8 name
       !h = hashBS utf8
-      !spec = FieldSpec name utf8 h slot Nothing parser
+      !meta = FieldMeta name utf8 h slot True
       !(I# slot#) = slot
-      build arr = case indexSmallArray# arr slot# of
-        (# x #) -> unsafeCoerce# x
-   in (slot + 1, (spec :), build)
+   in ( slot + 1,
+        (meta :),
+        PartialObj id (PTLeaf slot Nothing parser),
+        SlotInit $ \marr# s0 ->
+          case newMutVar# (error "ObjectTable: uninitialized field") s0 of
+            (# s1, var# #) ->
+              let !action = SlotAction name parser (\val st -> writeMutVar# var# val st)
+                  readVal st = readMutVar# var# st
+               in case writeSmallArray# marr# slot# action s1 of
+                    s2 -> (# s2, readVal #)
+      )
 {-# INLINE planField #-}
 
 planFieldDefault :: T.Text -> p a -> a -> ObjectPlan p a
-planFieldDefault !name !parser def = ObjectPlan $ \slot ->
+planFieldDefault !name parser def = ObjectPlan $ \slot ->
   let !utf8 = encodeUtf8 name
       !h = hashBS utf8
-      !spec = FieldSpec name utf8 h slot (Just def) parser
+      !meta = FieldMeta name utf8 h slot False
       !(I# slot#) = slot
-      build arr = case indexSmallArray# arr slot# of
-        (# x #) -> unsafeCoerce# x
-   in (slot + 1, (spec :), build)
+   in ( slot + 1,
+        (meta :),
+        PartialObj id (PTLeaf slot (Just def) parser),
+        SlotInit $ \marr# s0 ->
+          case newMutVar# def s0 of
+            (# s1, var# #) ->
+              let !action = SlotAction name parser (\val st -> writeMutVar# var# val st)
+                  readVal st = readMutVar# var# st
+               in case writeSmallArray# marr# slot# action s1 of
+                    s2 -> (# s2, readVal #)
+      )
 {-# INLINE planFieldDefault #-}
 
 -- | Compiled object parser ready for flat key-dispatch execution.
@@ -101,14 +190,20 @@ data CompiledObject p a = CompiledObject
     coRequiredMask :: !Word,
     -- | All required slot indices (used when coNumFields > 64 or for error reporting).
     coRequiredSlots :: ![Int],
-    -- | Dense array of FieldSpecs indexed by slot (0 .. coNumFields - 1).
-    coFields :: !(SmallArr (FieldSpec p)),
+    -- | Dense array of FieldMeta indexed by slot (0 .. coNumFields - 1).
+    coFields :: !(SmallArr FieldMeta),
     -- | Open-addressed hash table of slot indices (-1 = empty), used when coNumFields > 8.
     coTable :: !(SmallArr Int),
     -- | tableSize - 1 (power of 2 minus 1), or 0 when linear scan is used.
     coTableMask :: !Int,
-    -- | Build the final Haskell value from the populated slot array.
-    coBuild :: !(SmallArray# Any -> a)
+    -- | Pure partial object tree (for Attoparsec and empty-object evaluation).
+    coPartial :: PartialObj p a,
+    -- | Per-parse initializer that populates a 'SmallMutableArray#' of typed 'SlotAction's.
+    coInit ::
+      forall s.
+      SmallMutableArray# s (SlotAction p s) ->
+      State# s ->
+      (# State# s, State# s -> (# State# s, a #) #)
   }
 
 nextPow2 :: Int -> Int
@@ -120,27 +215,29 @@ nextPow2 n = go 1
 
 compileObjectPlan :: ObjectPlan p a -> CompiledObject p a
 compileObjectPlan (ObjectPlan plan) =
-  let !(numFields, dl, build) = plan 0
-      !fieldList = dl []
-      !fieldsArr = listToSmallArr numFields fieldList
-      !reqMask = foldl' addReqBit 0 fieldList
-      !reqSlots = [fieldSlot f | f@(FieldSpec {fieldDefault = Nothing}) <- fieldList]
-      !(tblArr, tblMask) =
-        if numFields > 8
-          then buildHashTable numFields fieldList
-          else (emptyIntArr, 0)
-   in CompiledObject
-        { coNumFields = numFields,
-          coRequiredMask = reqMask,
-          coRequiredSlots = reqSlots,
-          coFields = fieldsArr,
-          coTable = tblArr,
-          coTableMask = tblMask,
-          coBuild = build
-        }
+  case plan 0 of
+    (numFields, dl, partial, SlotInit initFn) ->
+      let !fieldList = dl []
+          !fieldsArr = listToSmallArr numFields fieldList
+          !reqMask = foldl' addReqBit 0 fieldList
+          !reqSlots = [fmSlot f | f <- fieldList, fmIsRequired f]
+          !(tblArr, tblMask) =
+            if numFields > 8
+              then buildHashTable numFields fieldList
+              else (emptyIntArr, 0)
+       in CompiledObject
+            { coNumFields = numFields,
+              coRequiredMask = reqMask,
+              coRequiredSlots = reqSlots,
+              coFields = fieldsArr,
+              coTable = tblArr,
+              coTableMask = tblMask,
+              coPartial = partial,
+              coInit = initFn
+            }
   where
-    addReqBit :: Word -> FieldSpec p -> Word
-    addReqBit m (FieldSpec {fieldSlot = s, fieldDefault = Nothing})
+    addReqBit :: Word -> FieldMeta -> Word
+    addReqBit m (FieldMeta {fmSlot = s, fmIsRequired = True})
       | s < 64 = m .|. (1 `shiftL` s)
       | otherwise = m
     addReqBit m _ = m
@@ -164,7 +261,7 @@ listToSmallArr (I# n#) xs = runST $ ST $ \s0 ->
        in case unsafeFreezeSmallArray# marr# s2 of
             (# s3, arr# #) -> (# s3, SmallArr arr# #)
 
-buildHashTable :: Int -> [FieldSpec p] -> (SmallArr Int, Int)
+buildHashTable :: Int -> [FieldMeta] -> (SmallArr Int, Int)
 buildHashTable numFields specs =
   let !sz@(I# sz#) = nextPow2 (numFields * 2)
       !mask = sz - 1
@@ -173,8 +270,8 @@ buildHashTable numFields specs =
           (# s1, marr# #) ->
             let insertAll [] s = s
                 insertAll (f : fs) s =
-                  let !startIdx = fromIntegral (fieldHash f) .&. mask
-                      !s' = insertOne startIdx (fieldSlot f) s
+                  let !startIdx = fromIntegral (fmHash f) .&. mask
+                      !s' = insertOne startIdx (fmSlot f) s
                    in insertAll fs s'
                 insertOne !idx !slot s =
                   let !(I# idx#) = idx
@@ -188,11 +285,11 @@ buildHashTable numFields specs =
                   (# s3, arr# #) -> (# s3, SmallArr arr# #)
    in (arr, mask)
 
-indexFieldSpec :: SmallArr (FieldSpec p) -> Int# -> FieldSpec p
-indexFieldSpec (SmallArr arr#) i# =
+indexFieldMeta :: SmallArr FieldMeta -> Int# -> FieldMeta
+indexFieldMeta (SmallArr arr#) i# =
   case indexSmallArray# arr# i# of
     (# f #) -> f
-{-# INLINE indexFieldSpec #-}
+{-# INLINE indexFieldMeta #-}
 
 -- | Look up a key directly from raw bytes in Addr# using its precomputed FNV-1a hash.
 -- Returns slot index (>= 0), or -1# if not found.
@@ -208,7 +305,7 @@ lookupFieldAddr# co addr# keyOff# keyLen# keyHash# =
       | isTrue# (i# >=# n#) = -1#
       | otherwise =
           case indexSmallArray# fields# i# of
-            (# FieldSpec {fieldNameUtf8 = bs, fieldHash = W# fh#} #) ->
+            (# FieldMeta {fmNameUtf8 = bs, fmHash = W# fh#} #) ->
               if isTrue# (eqWord# keyHash# fh#)
                 && bytesEqualAddrBS# addr# keyOff# keyLen# bs
                 then i#
@@ -226,7 +323,7 @@ lookupFieldAddr# co addr# keyOff# keyLen# keyHash# =
           if isTrue# (slot# <# 0#)
             then -1#
             else case indexSmallArray# fields# slot# of
-              (# FieldSpec {fieldNameUtf8 = bs, fieldHash = W# fh#} #) ->
+              (# FieldMeta {fmNameUtf8 = bs, fmHash = W# fh#} #) ->
                 if isTrue# (eqWord# keyHash# fh#)
                   && bytesEqualAddrBS# addr# keyOff# keyLen# bs
                   then slot#
@@ -248,7 +345,7 @@ lookupFieldBS# co !bs =
       | isTrue# (i# >=# n#) = -1#
       | otherwise =
           case indexSmallArray# fields# i# of
-            (# FieldSpec {fieldNameUtf8 = fbs, fieldHash = W# fh#} #) ->
+            (# FieldMeta {fmNameUtf8 = fbs, fmHash = W# fh#} #) ->
               if isTrue# (eqWord# h# fh#) && bs == fbs
                 then i#
                 else linearScan (i# +# 1#) n# fields# h#
@@ -265,30 +362,23 @@ lookupFieldBS# co !bs =
           if isTrue# (slot# <# 0#)
             then -1#
             else case indexSmallArray# fields# slot# of
-              (# FieldSpec {fieldNameUtf8 = fbs, fieldHash = W# fh#} #) ->
+              (# FieldMeta {fmNameUtf8 = fbs, fmHash = W# fh#} #) ->
                 if isTrue# (eqWord# h# fh#) && bs == fbs
                   then slot#
                   else probe (word2Int# (and# (int2Word# (idx# +# 1#)) (int2Word# mask#))) mask# tbl# fields# h#
 {-# INLINE lookupFieldBS# #-}
 
--- | Allocate and pre-populate a mutable slot array with field defaults.
-newSlotArray# ::
+-- | Allocate and initialize per-parse typed slot runners and finalizer.
+initObjectSlots# ::
   CompiledObject p a ->
   State# s ->
-  (# State# s, SmallMutableArray# s Any #)
-newSlotArray# co s0 =
+  (# State# s, SmallArray# (SlotAction p s), State# s -> (# State# s, a #) #)
+initObjectSlots# co s0 =
   let !(I# n#) = coNumFields co
-      !(SmallArr fields#) = coFields co
-   in case newSmallArray# n# (unsafeCoerce# ()) s0 of
-        (# s1, marr# #) -> fillDefaults 0# n# fields# marr# s1
-  where
-    fillDefaults i# n# fields# marr# s
-      | isTrue# (i# >=# n#) = (# s, marr# #)
-      | otherwise =
-          case indexSmallArray# fields# i# of
-            (# FieldSpec {fieldDefault = Just def} #) ->
-              case writeSmallArray# marr# i# (unsafeCoerce# def) s of
-                s' -> fillDefaults (i# +# 1#) n# fields# marr# s'
-            (# FieldSpec {fieldDefault = Nothing} #) ->
-              fillDefaults (i# +# 1#) n# fields# marr# s
-{-# INLINE newSlotArray# #-}
+   in case newSmallArray# n# (error "ObjectTable: uninitialized slot action") s0 of
+        (# s1, marr# #) ->
+          case coInit co marr# s1 of
+            (# s2, readResult #) ->
+              case unsafeFreezeSmallArray# marr# s2 of
+                (# s3, arr# #) -> (# s3, arr#, readResult #)
+{-# INLINE initObjectSlots# #-}

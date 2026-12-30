@@ -541,14 +541,11 @@ finishEmptyRep ::
   (# State# RealWorld, RepRes a #)
 finishEmptyRep co endObjOff# s0
   | null (coRequiredSlots co) =
-      case newSlotArray# co s0 of
-        (# s1, marr# #) ->
-          case unsafeFreezeSmallArray# marr# s1 of
-            (# s2, arr# #) -> (# s2, (# endObjOff#, (# | coBuild co arr# #) #) #)
+      (# s0, (# endObjOff#, (# | evalPartial (coPartial co) #) #) #)
   | otherwise =
       let !missingMap =
             Map.fromList
-              [ (fieldName (indexFieldSpec (coFields co) slot#), ErrorNoValue)
+              [ (fmName (indexFieldMeta (coFields co) slot#), ErrorNoValue)
                 | I# slot# <- coRequiredSlots co
               ]
        in (# s0, (# endObjOff#, (# ErrorBadObject (MkJSONObjectError missingMap) | #) #) #)
@@ -562,12 +559,12 @@ runSmallRep ::
   State# RealWorld ->
   (# State# RealWorld, RepRes a #)
 runSmallRep co fpc addr# firstKeyOff# end# s0 =
-  case newSlotArray# co s0 of
-    (# s1, marr# #) ->
+  case initObjectSlots# co s0 of
+    (# s1, actionsArr#, readResult #) ->
       let !(W# reqMask#) = coRequiredMask co
-       in loopKV marr# firstKeyOff# 0## reqMask# Map.empty s1
+       in loopKV actionsArr# readResult firstKeyOff# 0## reqMask# Map.empty s1
   where
-    loopKV marr# o# seen# reqMask# errs s
+    loopKV actionsArr# readResult o# seen# reqMask# errs s
       | isTrue# (o# >=# end#) || isTrue# (neWord# (byteAt# addr# o#) 34##) =
           (# s, (# -1#, (# ErrorInvalidJSON | #) #) #)
       | otherwise =
@@ -576,17 +573,17 @@ runSmallRep co fpc addr# firstKeyOff# end# s0 =
                 (# closeQ#, keyHash# #)
                   | isTrue# (closeQ# >=# 0#) ->
                       let !slot# = lookupFieldAddr# co addr# keyStart# (closeQ# -# keyStart#) keyHash#
-                       in afterKey marr# (closeQ# +# 1#) slot# seen# reqMask# errs s
+                       in afterKey actionsArr# readResult (closeQ# +# 1#) slot# seen# reqMask# errs s
                   | isTrue# (closeQ# ==# (-2#)) ->
                       case parseText# fpc addr# keyStart# end# of
                         (# afterEsc#, txt #)
                           | isTrue# (afterEsc# <# 0#) -> (# s, (# -1#, (# ErrorInvalidJSON | #) #) #)
                           | otherwise ->
                               let !slot# = lookupFieldBS# co (encodeUtf8 txt)
-                               in afterKey marr# afterEsc# slot# seen# reqMask# errs s
+                               in afterKey actionsArr# readResult afterEsc# slot# seen# reqMask# errs s
                   | otherwise -> (# s, (# -1#, (# ErrorInvalidJSON | #) #) #)
 
-    afterKey marr# afterKeyOff# slot# seen# reqMask# errs s =
+    afterKey actionsArr# readResult afterKeyOff# slot# seen# reqMask# errs s =
       let !o1# = skipSpace# addr# afterKeyOff# end#
        in if isTrue# (o1# >=# end#) || isTrue# (neWord# (byteAt# addr# o1#) 58##)
             then (# s, (# -1#, (# ErrorInvalidJSON | #) #) #)
@@ -597,9 +594,9 @@ runSmallRep co fpc addr# firstKeyOff# end# s0 =
                       let !afterVal# = skipValue# addr# valOff# end#
                        in if isTrue# (afterVal# <# 0#)
                             then (# s, (# -1#, (# ErrorInvalidJSON | #) #) #)
-                            else afterVal marr# afterVal# seen# reqMask# errs s
-                    else case indexFieldSpec (coFields co) slot# of
-                      FieldSpec {fieldName = fname, fieldParser = ReportingParser fp} ->
+                            else afterVal actionsArr# readResult afterVal# seen# reqMask# errs s
+                    else case indexSmallArray# actionsArr# slot# of
+                      (# SlotAction {saName = fname, saParser = ReportingParser fp, saWrite = writeSlot} #) ->
                         case fp fpc addr# valOff# end# s of
                           (# s1, (# afterVal#, res #) #)
                             | isTrue# (afterVal# <# 0#) -> (# s1, (# -1#, (# ErrorInvalidJSON | #) #) #)
@@ -607,22 +604,22 @@ runSmallRep co fpc addr# firstKeyOff# end# s0 =
                                 let !seen'# = or# seen# (uncheckedShiftL# 1## slot#)
                                  in case res of
                                       (# | val #) ->
-                                        case writeSmallArray# marr# slot# (unsafeCoerce# val) s1 of
-                                          s2 -> afterVal marr# afterVal# seen'# reqMask# errs s2
+                                        case writeSlot val s1 of
+                                          s2 -> afterVal actionsArr# readResult afterVal# seen'# reqMask# errs s2
                                       (# err | #) ->
                                         let !errs' = Map.insertWith (<>) fname err errs
-                                         in afterVal marr# afterVal# seen'# reqMask# errs' s1
+                                         in afterVal actionsArr# readResult afterVal# seen'# reqMask# errs' s1
 
-    afterVal marr# afterValOff# seen# reqMask# errs s =
+    afterVal actionsArr# readResult afterValOff# seen# reqMask# errs s =
       let !o2# = skipSpace# addr# afterValOff# end#
        in if isTrue# (o2# >=# end#)
             then (# s, (# -1#, (# ErrorInvalidJSON | #) #) #)
             else case byteAt# addr# o2# of
-              44## -> loopKV marr# (skipSpace# addr# (o2# +# 1#) end#) seen# reqMask# errs s
+              44## -> loopKV actionsArr# readResult (skipSpace# addr# (o2# +# 1#) end#) seen# reqMask# errs s
               125## ->
                 if isTrue# (eqWord# (and# seen# reqMask#) reqMask#) && Map.null errs
-                  then case unsafeFreezeSmallArray# marr# s of
-                    (# s1, arr# #) -> (# s1, (# o2# +# 1#, (# | coBuild co arr# #) #) #)
+                  then case readResult s of
+                    (# s1, result #) -> (# s1, (# o2# +# 1#, (# | result #) #) #)
                   else
                     let !finalErrs = addMissingSmall seen# errs (coRequiredSlots co)
                      in (# s, (# o2# +# 1#, (# ErrorBadObject (MkJSONObjectError finalErrs) | #) #) #)
@@ -633,7 +630,7 @@ runSmallRep co fpc addr# firstKeyOff# end# s0 =
       | isTrue# (neWord# (and# seen# (uncheckedShiftL# 1## slot#)) 0##) =
           addMissingSmall seen# acc rest
       | otherwise =
-          let !fname = fieldName (indexFieldSpec (coFields co) slot#)
+          let !fname = fmName (indexFieldMeta (coFields co) slot#)
            in addMissingSmall seen# (Map.insertWith (<>) fname ErrorNoValue acc) rest
 
 runLargeRep ::
@@ -646,14 +643,14 @@ runLargeRep ::
   (# State# RealWorld, RepRes a #)
 runLargeRep co fpc addr# firstKeyOff# end# s0 =
   let !(I# n#) = coNumFields co
-   in case newSlotArray# co s0 of
-        (# s1, marr# #) ->
+   in case initObjectSlots# co s0 of
+        (# s1, actionsArr#, readResult #) ->
           case newByteArray# n# s1 of
             (# s2, seenArr# #) ->
               case setByteArray# seenArr# 0# n# 0# s2 of
-                s3 -> loopKV marr# seenArr# firstKeyOff# Map.empty s3
+                s3 -> loopKV actionsArr# readResult seenArr# firstKeyOff# Map.empty s3
   where
-    loopKV marr# seenArr# o# errs s
+    loopKV actionsArr# readResult seenArr# o# errs s
       | isTrue# (o# >=# end#) || isTrue# (neWord# (byteAt# addr# o#) 34##) =
           (# s, (# -1#, (# ErrorInvalidJSON | #) #) #)
       | otherwise =
@@ -662,17 +659,17 @@ runLargeRep co fpc addr# firstKeyOff# end# s0 =
                 (# closeQ#, keyHash# #)
                   | isTrue# (closeQ# >=# 0#) ->
                       let !slot# = lookupFieldAddr# co addr# keyStart# (closeQ# -# keyStart#) keyHash#
-                       in afterKey marr# seenArr# (closeQ# +# 1#) slot# errs s
+                       in afterKey actionsArr# readResult seenArr# (closeQ# +# 1#) slot# errs s
                   | isTrue# (closeQ# ==# (-2#)) ->
                       case parseText# fpc addr# keyStart# end# of
                         (# afterEsc#, txt #)
                           | isTrue# (afterEsc# <# 0#) -> (# s, (# -1#, (# ErrorInvalidJSON | #) #) #)
                           | otherwise ->
                               let !slot# = lookupFieldBS# co (encodeUtf8 txt)
-                               in afterKey marr# seenArr# afterEsc# slot# errs s
+                               in afterKey actionsArr# readResult seenArr# afterEsc# slot# errs s
                   | otherwise -> (# s, (# -1#, (# ErrorInvalidJSON | #) #) #)
 
-    afterKey marr# seenArr# afterKeyOff# slot# errs s =
+    afterKey actionsArr# readResult seenArr# afterKeyOff# slot# errs s =
       let !o1# = skipSpace# addr# afterKeyOff# end#
        in if isTrue# (o1# >=# end#) || isTrue# (neWord# (byteAt# addr# o1#) 58##)
             then (# s, (# -1#, (# ErrorInvalidJSON | #) #) #)
@@ -683,9 +680,9 @@ runLargeRep co fpc addr# firstKeyOff# end# s0 =
                       let !afterVal# = skipValue# addr# valOff# end#
                        in if isTrue# (afterVal# <# 0#)
                             then (# s, (# -1#, (# ErrorInvalidJSON | #) #) #)
-                            else afterVal marr# seenArr# afterVal# errs s
-                    else case indexFieldSpec (coFields co) slot# of
-                      FieldSpec {fieldName = fname, fieldParser = ReportingParser fp} ->
+                            else afterVal actionsArr# readResult seenArr# afterVal# errs s
+                    else case indexSmallArray# actionsArr# slot# of
+                      (# SlotAction {saName = fname, saParser = ReportingParser fp, saWrite = writeSlot} #) ->
                         case fp fpc addr# valOff# end# s of
                           (# s1, (# afterVal#, res #) #)
                             | isTrue# (afterVal# <# 0#) -> (# s1, (# -1#, (# ErrorInvalidJSON | #) #) #)
@@ -693,24 +690,24 @@ runLargeRep co fpc addr# firstKeyOff# end# s0 =
                                 case writeInt8Array# seenArr# slot# (intToInt8# 1#) s1 of
                                   s2 -> case res of
                                     (# | val #) ->
-                                      case writeSmallArray# marr# slot# (unsafeCoerce# val) s2 of
-                                        s3 -> afterVal marr# seenArr# afterVal# errs s3
+                                      case writeSlot val s2 of
+                                        s3 -> afterVal actionsArr# readResult seenArr# afterVal# errs s3
                                     (# err | #) ->
                                       let !errs' = Map.insertWith (<>) fname err errs
-                                       in afterVal marr# seenArr# afterVal# errs' s2
+                                       in afterVal actionsArr# readResult seenArr# afterVal# errs' s2
 
-    afterVal marr# seenArr# afterValOff# errs s =
+    afterVal actionsArr# readResult seenArr# afterValOff# errs s =
       let !o2# = skipSpace# addr# afterValOff# end#
        in if isTrue# (o2# >=# end#)
             then (# s, (# -1#, (# ErrorInvalidJSON | #) #) #)
             else case byteAt# addr# o2# of
-              44## -> loopKV marr# seenArr# (skipSpace# addr# (o2# +# 1#) end#) errs s
+              44## -> loopKV actionsArr# readResult seenArr# (skipSpace# addr# (o2# +# 1#) end#) errs s
               125## ->
                 case collectMissing seenArr# errs (coRequiredSlots co) s of
                   (# s1, finalErrs #)
                     | Map.null finalErrs ->
-                        case unsafeFreezeSmallArray# marr# s1 of
-                          (# s2, arr# #) -> (# s2, (# o2# +# 1#, (# | coBuild co arr# #) #) #)
+                        case readResult s1 of
+                          (# s2, result #) -> (# s2, (# o2# +# 1#, (# | result #) #) #)
                     | otherwise ->
                         (# s1, (# o2# +# 1#, (# ErrorBadObject (MkJSONObjectError finalErrs) | #) #) #)
               _ -> (# s, (# -1#, (# ErrorInvalidJSON | #) #) #)
@@ -720,7 +717,7 @@ runLargeRep co fpc addr# firstKeyOff# end# s0 =
       case readInt8Array# seenArr# slot# s of
         (# s1, v# #)
           | isTrue# (int8ToInt# v# ==# 0#) ->
-              let !fname = fieldName (indexFieldSpec (coFields co) slot#)
+              let !fname = fmName (indexFieldMeta (coFields co) slot#)
                in collectMissing seenArr# (Map.insertWith (<>) fname ErrorNoValue acc) rest s1
           | otherwise -> collectMissing seenArr# acc rest s1
 

@@ -36,12 +36,9 @@ import qualified Data.Scientific as Sci
 import qualified Data.Text as Text
 import Data.Text.Encoding (encodeUtf8)
 import GHC.Exts
-import GHC.ST (ST (..), runST)
 import Jordan.FromJSON.Class
 import Jordan.FromJSON.Internal.Attoparsec
 import Jordan.FromJSON.Internal.ObjectTable
-
-type role ObjectParser representational
 
 newtype ObjectParser a = ObjectParser
   {runObjectParser :: ObjectPlan AttoparsecParser a}
@@ -113,57 +110,58 @@ runCompiledObjectAtto !co = label "Object" $ do
       void AP.anyWord8
       skipSpace
       if null (coRequiredSlots co)
-        then pure (buildFromList co [])
+        then pure (evalPartial (coPartial co))
         else fail "missing required object fields"
-    _ -> loopKV [] (0 :: Word)
+    _ -> loopKV (coPartial co) (0 :: Word) []
   where
     !reqMask = coRequiredMask co
     !isSmall = coNumFields co <= 64
 
-    loopKV :: [(Int, Any)] -> Word -> AP.Parser a
-    loopKV acc !seen = do
+    fillPartialTree :: Int -> PartialTree AttoparsecParser b -> AP.Parser (PartialTree AttoparsecParser b)
+    fillPartialTree !target (PTLeaf s cur p)
+      | s == target = do
+          val <- lexeme (runAttoparsecParser p)
+          pure (PTLeaf s (Just val) p)
+      | otherwise = pure (PTLeaf s cur p)
+    fillPartialTree !target (PTPair mid l r)
+      | target < mid = (\l' -> PTPair mid l' r) <$> fillPartialTree target l
+      | otherwise = PTPair mid l <$> fillPartialTree target r
+    fillPartialTree _ PTUnit = pure PTUnit
+
+    fillPartial :: Int -> PartialObj AttoparsecParser a -> AP.Parser (PartialObj AttoparsecParser a)
+    fillPartial !target (PartialObj f t) = PartialObj f <$> fillPartialTree target t
+
+    loopKV :: PartialObj AttoparsecParser a -> Word -> [Int] -> AP.Parser a
+    loopKV !po !seen !seenList = do
       keyBS <- lexeme parseRawKeyBS
       labelSep
       let !slot# = lookupFieldBS# co keyBS
           !slot = I# slot#
-      (acc', seen') <-
+      (po', seen', seenList') <-
         if slot < 0
-          then anyDatum $> (acc, seen)
-          else case indexFieldSpec (coFields co) slot# of
-            FieldSpec {fieldParser = AttoparsecParser fp} -> do
-              val <- lexeme fp
-              let !seen'' = if isSmall then seen .|. (1 `shiftL` slot) else seen
-              pure ((slot, unsafeCoerce# val) : acc, seen'')
+          then anyDatum $> (po, seen, seenList)
+          else do
+            po'' <- fillPartial slot po
+            let !seen'' = if isSmall then seen .|. (1 `shiftL` slot) else seen
+                !seenList'' = if isSmall then seenList else slot : seenList
+            pure (po'', seen'', seenList'')
       next <- AP.peekWord8
       case next of
         Just 44 -> do
           void AP.anyWord8
           skipSpace
-          loopKV acc' seen'
+          loopKV po' seen' seenList'
         Just 125 -> do
           void AP.anyWord8
           skipSpace
           let !ok =
                 if isSmall
                   then (seen' .&. reqMask) == reqMask
-                  else all (\s -> any ((== s) . fst) acc') (coRequiredSlots co)
+                  else all (`elem` seenList') (coRequiredSlots co)
           if ok
-            then pure (buildFromList co acc')
+            then pure (evalPartial po')
             else fail "missing required object fields"
         _ -> fail "expected ',' or '}' in object"
-
-buildFromList :: CompiledObject p a -> [(Int, Any)] -> a
-buildFromList co entries = runST $ ST $ \s0 ->
-  case newSlotArray# co s0 of
-    (# s1, marr# #) ->
-      let writeAll [] s = s
-          writeAll ((I# slot#, v) : rest) s =
-            case writeSmallArray# marr# slot# v s of
-              s' -> writeAll rest s'
-          s2 = writeAll (reverse entries) s1
-       in case unsafeFreezeSmallArray# marr# s2 of
-            (# s3, arr# #) -> (# s3, coBuild co arr# #)
-{-# INLINE buildFromList #-}
 
 instance JSONParser AttoparsecParser where
   parseObject = \parser ->
