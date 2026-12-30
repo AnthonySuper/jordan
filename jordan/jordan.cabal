@@ -54,6 +54,7 @@ library
       , Jordan.FromJSON.Internal.Attoparsec
       , Jordan.FromJSON.Internal.ByteScan
       , Jordan.FromJSON.Internal.ObjectTable
+      , Jordan.FromJSON.Internal.ObjectUnion
       , Jordan.FromJSON.Internal.UnboxedParser
       , Jordan.FromJSON.Internal.Permutation
       , Jordan.FromJSON.Internal.UnboxedReporting

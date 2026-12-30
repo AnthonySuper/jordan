@@ -28,6 +28,7 @@ import GHC.Generics (Generic)
 import qualified Jordan as J
 import Jordan.Benchmark.GeoJSON (FeatureCollection)
 import Jordan.Benchmark.OnlyWanted (OnlyWanted)
+import Jordan.Benchmark.Unions
 import Jordan.Types.JSONError (JSONError, prettyPrintJSONError)
 
 data ApiEvent = ApiEvent
@@ -334,6 +335,39 @@ main = do
       !genEvents = mkGenericEvents 500
       !eventMap = mkEventMap 200
       !users = mkUserRecords 500
+      !t5First = mkTaggedJSON 5 TagFirst False 500
+      !t5Last = mkTaggedJSON 5 TagLast False 500
+      !t25First = mkTaggedJSON 25 TagFirst False 500
+      !t25FirstExtra = mkTaggedJSON 25 TagFirst True 500
+      !t25Mid = mkTaggedJSON 25 TagMiddle False 500
+      !t25Last = mkTaggedJSON 25 TagLast False 500
+      !t25LastExtra = mkTaggedJSON 25 TagLast True 500
+      !u10Plain = mkUntaggedJSON False 500
+      !u10Extra = mkUntaggedJSON True 500
+      !gs10 = mkGenSum10JSON 500
+  let verifyUnion :: (Eq a, A.FromJSON a) => String -> B.ByteString -> (B.ByteString -> Either String a) -> (B.ByteString -> Either String a) -> IO ()
+      verifyUnion lbl bs pFused pSeq =
+        case (A.decodeStrict' bs, pFused bs, pSeq bs) of
+          (Just a, Right f, Right s) | a == f && a == s -> pure ()
+          _ -> error $ lbl <> ": union parse mismatch!"
+  verifyUnion "Tagged 5 first" t5First (J.parseFastWith parseTagged5) (runFastArray parseTagged5Seq)
+  verifyUnion "Tagged 5 last" t5Last (J.parseFastWith parseTagged5) (runFastArray parseTagged5Seq)
+  verifyUnion "Tagged 25 first" t25First (J.parseFastWith parseTagged25) (runFastArray parseTagged25Seq)
+  verifyUnion "Tagged 25 first+extra" t25FirstExtra (J.parseFastWith parseTagged25) (runFastArray parseTagged25Seq)
+  verifyUnion "Tagged 25 middle" t25Mid (J.parseFastWith parseTagged25) (runFastArray parseTagged25Seq)
+  verifyUnion "Tagged 25 last" t25Last (J.parseFastWith parseTagged25) (runFastArray parseTagged25Seq)
+  verifyUnion "Tagged 25 last+extra" t25LastExtra (J.parseFastWith parseTagged25) (runFastArray parseTagged25Seq)
+  verifyUnion "Untagged 10 plain" u10Plain (J.parseFastWith parseUntagged10) (runFastArray parseUntagged10Seq)
+  verifyUnion "Untagged 10 extra" u10Extra (J.parseFastWith parseUntagged10) (runFastArray parseUntagged10Seq)
+  verifyUnion "GenSum10" gs10 (J.parseFast :: B.ByteString -> Either String [GenSum10]) (runFastArray parseGenSum10Seq)
+  let mkUnionBench :: (A.FromJSON a, NFData a) => String -> B.ByteString -> (B.ByteString -> Either String a) -> (B.ByteString -> Either String a) -> Proxy a -> Benchmark
+      mkUnionBench lbl bs pFused pSeq (Proxy :: Proxy a) =
+        bgroup
+          ("Union: " <> lbl)
+          [ bench "Jordan Fast (candidate-pruning <>)" $ nf pFused bs,
+            bench "Jordan Fast (sequential <>)" $ nf pSeq bs,
+            bench "Aeson decodeStrict'" $ nf (A.decodeStrict' :: B.ByteString -> Maybe a) bs
+          ]
   verifyToJSON "GeoJSON of US States" fc
   verifyToJSON "500 API events" events
   verifyToJSON "500 Generic events" genEvents
@@ -344,6 +378,16 @@ main = do
       <> makeBench "Object field with lots of extra keys" "data/too-many-keys.json" (Proxy :: Proxy OnlyWanted)
       <> [ makeBenchBS "500 API events (no extra keys)" eventsExact (Proxy :: Proxy [ApiEvent]),
            makeBenchBS "500 API events (with extra keys)" eventsExtra (Proxy :: Proxy [ApiEvent]),
+           mkUnionBench "5-var tagged (type first)" t5First (J.parseFastWith parseTagged5) (runFastArray parseTagged5Seq) (Proxy :: Proxy [TaggedEvent]),
+           mkUnionBench "5-var tagged (type last)" t5Last (J.parseFastWith parseTagged5) (runFastArray parseTagged5Seq) (Proxy :: Proxy [TaggedEvent]),
+           mkUnionBench "25-var tagged (type first)" t25First (J.parseFastWith parseTagged25) (runFastArray parseTagged25Seq) (Proxy :: Proxy [TaggedEvent]),
+           mkUnionBench "25-var tagged (type first + extra)" t25FirstExtra (J.parseFastWith parseTagged25) (runFastArray parseTagged25Seq) (Proxy :: Proxy [TaggedEvent]),
+           mkUnionBench "25-var tagged (type middle)" t25Mid (J.parseFastWith parseTagged25) (runFastArray parseTagged25Seq) (Proxy :: Proxy [TaggedEvent]),
+           mkUnionBench "25-var tagged (type last)" t25Last (J.parseFastWith parseTagged25) (runFastArray parseTagged25Seq) (Proxy :: Proxy [TaggedEvent]),
+           mkUnionBench "25-var tagged (type last + extra)" t25LastExtra (J.parseFastWith parseTagged25) (runFastArray parseTagged25Seq) (Proxy :: Proxy [TaggedEvent]),
+           mkUnionBench "10-var untagged structural" u10Plain (J.parseFastWith parseUntagged10) (runFastArray parseUntagged10Seq) (Proxy :: Proxy [UntaggedEvent]),
+           mkUnionBench "10-var untagged structural + extra" u10Extra (J.parseFastWith parseUntagged10) (runFastArray parseUntagged10Seq) (Proxy :: Proxy [UntaggedEvent]),
+           mkUnionBench "10-var Generic TagInField" gs10 (J.parseFast :: B.ByteString -> Either String [GenSum10]) (runFastArray parseGenSum10Seq) (Proxy :: Proxy [GenSum10]),
            makeEncodeBench "GeoJSON of US States" fc,
            makeEncodeBench "500 API events (hand-written)" events,
            makeEncodeBench "500 Generic events (deriving Generic)" genEvents,
