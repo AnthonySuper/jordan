@@ -17,10 +17,15 @@
 module Jordan.ToJSON.Class where
 
 import Data.Foldable (fold)
+import Data.Functor.Const (Const (..))
 import Data.Functor.Contravariant
 import Data.Functor.Contravariant.Divisible
+import Data.Functor.Identity (Identity (..))
+import qualified Data.Int as I
+import qualified Data.IntMap.Strict as IntMap
 import Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as Map
+import qualified Data.Monoid as Monoid
 import qualified Data.Ratio as Ratio
 import Data.Scientific
 import qualified Data.Scientific as Sci
@@ -28,8 +33,12 @@ import qualified Data.Semigroup as Semi
 import qualified Data.Set as Set
 import Data.Text (Text, pack)
 import qualified Data.Text as T
+import qualified Data.Text.Lazy as LT
+import qualified Data.Text.Lazy.Builder as TB
+import qualified Data.Text.Lazy.Builder.Int as TBi
 import Data.Typeable (Proxy (..), TypeRep, Typeable, splitTyConApp, tyConModule, tyConName, typeRep, typeRepTyCon)
 import Data.Void (Void, absurd)
+import qualified Data.Word as W
 import GHC.Generics
 import GHC.TypeLits (KnownSymbol, symbolVal)
 import Jordan.Generic.Options
@@ -293,14 +302,124 @@ instance (ToJSON a) => ToJSON (Semi.Sum a) where
 instance (ToJSON a) => ToJSON (Semi.Product a) where
   toJSON = contramap Semi.getProduct toJSON
 
-instance (ToJSON a) => ToJSON (Map.Map Text a) where
-  toJSON = contramap Map.toList $ serializeDictionary toJSON
+-- | Types that can be serialized as a JSON object key ('Text').
+--
+-- Used by the @'ToJSON' ('Map.Map' k v)@ instance (and custom map-like
+-- containers). Supports @GeneralizedNewtypeDeriving@ and @DerivingVia@.
+class ToJSONKey a where
+  toJSONKey :: a -> Text
+
+integralToKey :: (Integral a) => a -> Text
+integralToKey = LT.toStrict . TB.toLazyText . TBi.decimal
+{-# INLINE integralToKey #-}
+
+instance ToJSONKey Text where
+  toJSONKey = id
+  {-# INLINE toJSONKey #-}
+
+instance ToJSONKey LT.Text where
+  toJSONKey = LT.toStrict
+  {-# INLINE toJSONKey #-}
+
+instance ToJSONKey String where
+  toJSONKey = pack
+  {-# INLINE toJSONKey #-}
+
+instance ToJSONKey Char where
+  toJSONKey = T.singleton
+  {-# INLINE toJSONKey #-}
+
+instance ToJSONKey Bool where
+  toJSONKey True = "true"
+  toJSONKey False = "false"
+  {-# INLINE toJSONKey #-}
+
+instance ToJSONKey Integer where
+  toJSONKey = integralToKey
+  {-# INLINE toJSONKey #-}
+
+instance ToJSONKey Int where
+  toJSONKey = integralToKey
+  {-# INLINE toJSONKey #-}
+
+instance ToJSONKey I.Int8 where
+  toJSONKey = integralToKey
+  {-# INLINE toJSONKey #-}
+
+instance ToJSONKey I.Int16 where
+  toJSONKey = integralToKey
+  {-# INLINE toJSONKey #-}
+
+instance ToJSONKey I.Int32 where
+  toJSONKey = integralToKey
+  {-# INLINE toJSONKey #-}
+
+instance ToJSONKey I.Int64 where
+  toJSONKey = integralToKey
+  {-# INLINE toJSONKey #-}
+
+instance ToJSONKey Word where
+  toJSONKey = integralToKey
+  {-# INLINE toJSONKey #-}
+
+instance ToJSONKey W.Word8 where
+  toJSONKey = integralToKey
+  {-# INLINE toJSONKey #-}
+
+instance ToJSONKey W.Word16 where
+  toJSONKey = integralToKey
+  {-# INLINE toJSONKey #-}
+
+instance ToJSONKey W.Word32 where
+  toJSONKey = integralToKey
+  {-# INLINE toJSONKey #-}
+
+instance ToJSONKey W.Word64 where
+  toJSONKey = integralToKey
+  {-# INLINE toJSONKey #-}
+
+instance (ToJSONKey a) => ToJSONKey (Identity a) where
+  toJSONKey = toJSONKey . runIdentity
+  {-# INLINE toJSONKey #-}
+
+instance (ToJSONKey a) => ToJSONKey (Const a b) where
+  toJSONKey = toJSONKey . getConst
+  {-# INLINE toJSONKey #-}
+
+instance (ToJSONKey a) => ToJSONKey (Monoid.Dual a) where
+  toJSONKey = toJSONKey . Monoid.getDual
+  {-# INLINE toJSONKey #-}
+
+instance (ToJSONKey a) => ToJSONKey (Monoid.Sum a) where
+  toJSONKey = toJSONKey . Monoid.getSum
+  {-# INLINE toJSONKey #-}
+
+instance (ToJSONKey a) => ToJSONKey (Monoid.Product a) where
+  toJSONKey = toJSONKey . Monoid.getProduct
+  {-# INLINE toJSONKey #-}
+
+instance (ToJSONKey a) => ToJSONKey (Semi.Min a) where
+  toJSONKey = toJSONKey . Semi.getMin
+  {-# INLINE toJSONKey #-}
+
+instance (ToJSONKey a) => ToJSONKey (Semi.Max a) where
+  toJSONKey = toJSONKey . Semi.getMax
+  {-# INLINE toJSONKey #-}
+
+instance (ToJSONKey a) => ToJSONKey (Semi.First a) where
+  toJSONKey = toJSONKey . Semi.getFirst
+  {-# INLINE toJSONKey #-}
+
+instance (ToJSONKey a) => ToJSONKey (Semi.Last a) where
+  toJSONKey = toJSONKey . Semi.getLast
+  {-# INLINE toJSONKey #-}
+
+instance (ToJSONKey k, ToJSON a) => ToJSON (Map.Map k a) where
+  toJSON = contramap (fmap (\(k, v) -> (toJSONKey k, v)) . Map.toList) $ serializeDictionary toJSON
   {-# INLINE toJSON #-}
 
-instance (ToJSON a) => ToJSON (Map.Map Integer a) where
-  toJSON = contramap (fmap toTextKey . Map.toList) $ serializeDictionary toJSON
-    where
-      toTextKey (key, value) = (pack $ show key, value)
+instance (ToJSON a) => ToJSON (IntMap.IntMap a) where
+  toJSON = contramap (fmap (\(k, v) -> (toJSONKey k, v)) . IntMap.toList) $ serializeDictionary toJSON
   {-# INLINE toJSON #-}
 
 instance (ToJSON a) => ToJSON (NE.NonEmpty a) where
