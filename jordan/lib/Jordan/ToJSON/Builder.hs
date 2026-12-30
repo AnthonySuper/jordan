@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -10,11 +11,13 @@ module Jordan.ToJSON.Builder
   )
 where
 
+import qualified Data.ByteString as BS
 import Data.ByteString.Builder (Builder, toLazyByteString)
+import qualified Data.ByteString.Builder as B
+import qualified Data.ByteString.Builder.Extra as BE
 import qualified Data.ByteString.Builder.Prim as BP
 import Data.ByteString.Builder.Scientific (scientificBuilder)
 import qualified Data.ByteString.Lazy as LBS
-import Data.Char (ord)
 import Data.Functor.Contravariant
 import Data.Functor.Contravariant.Divisible
 import Data.Text (Text)
@@ -24,30 +27,29 @@ import Data.Word (Word8)
 import Jordan.ToJSON.Class
 
 -- | JSON Serializer that makes use of 'Data.ByteString.Builder' to do its work.
--- Should be really fast.
 newtype JSONBuilder a = JSONBuilder {runJSONBuilder :: a -> Builder}
   deriving (Semigroup, Monoid) via (a -> Builder)
 
 instance Contravariant JSONBuilder where
   contramap f (JSONBuilder a) = JSONBuilder $ a . f
+  {-# INLINE contramap #-}
 
-data CommaSep
-  = Written !Builder
-  | Empty
+-- | Object serializer tracking statically whether any field is guaranteed to be
+-- emitted, so required-only objects and fields after a required field emit no
+-- runtime comma-tracking wrapper.
+data JSONObjectBuilder a
+  = ObjEmpty
+  | ObjAlways
+      !(a -> Builder)
+      !(a -> Builder)
+  | ObjMaybe
+      !(a -> Builder -> (Builder -> Builder) -> Builder)
+      !(a -> Builder)
 
-instance Semigroup CommaSep where
-  Empty <> a = a
-  a <> Empty = a
-  (Written a) <> (Written b) = Written (a <> "," <> b)
-
-instance Monoid CommaSep where
-  mempty = Empty
-
-runCommaSep :: CommaSep -> Builder
-runCommaSep Empty = ""
-runCommaSep (Written w) = w
-
-newtype JSONCommaBuilder a = JSONCommaBuilder {runCommaBuilder :: a -> CommaSep}
+-- | Tuple serializer where every item is statically present.
+data JSONTupleBuilder a
+  = TupleEmpty
+  | TupleNonEmpty (a -> Builder)
 
 -- Lifted from aeson (thanks to them!)
 ascii2 :: (Char, Char) -> BP.BoundedPrim a
@@ -57,17 +59,15 @@ ascii2 cs = BP.liftFixedToBounded $ const cs BP.>$< BP.char7 BP.>*< BP.char7
 -- | Mostly lifted from Aeson (thanks to them).
 escapeAscii :: BP.BoundedPrim Word8
 escapeAscii =
-  -- Irritatingly we have a few non-control characters we need to escape,
-  -- so we try to do that first.
-  BP.condB (== 0x5c) (ascii2 ('\\', '\\')) $ -- a backslash
-    BP.condB (== 0x22) (ascii2 ('\\', '"')) $ -- a quote
-      BP.condB (>= 0x20) (BP.liftFixedToBounded BP.word8) $ -- Now, if we have an ordinal above 0x20, we can just encode directly
-        BP.condB (== 0x0a) (ascii2 ('\\', 'n')) $ -- Special control character \n
-          BP.condB (== 0x0d) (ascii2 ('\\', 'r')) $ -- special control character \r
-            BP.condB (== 0x09) (ascii2 ('\\', 't')) $ -- Special control character \t
-              BP.condB (== 0x0c) (ascii2 ('\\', 'f')) $ -- Special control character \f
-                BP.condB (== 0x08) (ascii2 ('\\', 'b')) $ -- Special control character \b
-                  BP.liftFixedToBounded hexEscape -- fallback for other control characters
+  BP.condB (== 0x5c) (ascii2 ('\\', '\\')) $
+    BP.condB (== 0x22) (ascii2 ('\\', '"')) $
+      BP.condB (>= 0x20) (BP.liftFixedToBounded BP.word8) $
+        BP.condB (== 0x0a) (ascii2 ('\\', 'n')) $
+          BP.condB (== 0x0d) (ascii2 ('\\', 'r')) $
+            BP.condB (== 0x09) (ascii2 ('\\', 't')) $
+              BP.condB (== 0x0c) (ascii2 ('\\', 'f')) $
+                BP.condB (== 0x08) (ascii2 ('\\', 'b')) $
+                  BP.liftFixedToBounded hexEscape
   where
     hexEscape :: BP.FixedPrim Word8
     hexEscape =
@@ -75,62 +75,179 @@ escapeAscii =
         BP.>$< BP.char7 BP.>*< BP.char7 BP.>*< BP.char7 BP.>*< BP.char7 BP.>*< BP.word8HexFixed
 {-# INLINE escapeAscii #-}
 
--- | Make a builder for a quoted string, which does all the cool escaping crap we need to do.
--- Mostly stolen shamelessly from Aeson.
+bsTrue, bsFalse, bsNull, bsEmptyObj, bsEmptyArr, bsColonSpace :: BS.ByteString
+bsTrue = "true"
+bsFalse = "false"
+bsNull = "null"
+bsEmptyObj = "{}"
+bsEmptyArr = "[]"
+bsColonSpace = ": "
+
 serializeQuotedString :: Text -> Builder
-serializeQuotedString t = "\"" <> encodeUtf8BuilderEscaped escapeAscii t <> "\""
+serializeQuotedString t = B.char7 '"' <> encodeUtf8BuilderEscaped escapeAscii t <> B.char7 '"'
+{-# INLINE serializeQuotedString #-}
 
-serializeKV :: (a -> Builder) -> Text -> a -> Builder
-serializeKV map k v = serializeQuotedString k <> ": " <> map v
+encodeQuotedStringStrict :: Text -> BS.ByteString
+encodeQuotedStringStrict = LBS.toStrict . toLazyByteString . serializeQuotedString
+{-# NOINLINE encodeQuotedStringStrict #-}
 
-instance Contravariant JSONCommaBuilder where
-  contramap f (JSONCommaBuilder a) = JSONCommaBuilder $ a . f
+encodeFieldPrefixStrict :: Text -> BS.ByteString
+encodeFieldPrefixStrict field =
+  LBS.toStrict . toLazyByteString $ serializeQuotedString field <> BE.byteStringCopy bsColonSpace
+{-# NOINLINE encodeFieldPrefixStrict #-}
 
-instance Divisible JSONCommaBuilder where
-  conquer = JSONCommaBuilder $ const Empty
-  divide split sB sC = JSONCommaBuilder $ \a ->
-    case split a of
-      (b, c) -> runCommaBuilder sB b <> runCommaBuilder sC c
+encodeCommaFieldPrefixStrict :: Text -> BS.ByteString
+encodeCommaFieldPrefixStrict field =
+  LBS.toStrict . toLazyByteString $ B.char7 ',' <> serializeQuotedString field <> BE.byteStringCopy bsColonSpace
+{-# NOINLINE encodeCommaFieldPrefixStrict #-}
 
-instance JSONObjectSerializer JSONCommaBuilder where
-  serializeFieldWith field (JSONBuilder a) = JSONCommaBuilder $ \arg ->
-    Written $ serializeQuotedString field <> ": " <> a arg
-  serializeJust field (JSONBuilder a) = JSONCommaBuilder $ \case
-    Nothing -> Empty
-    Just a' -> Written $ serializeQuotedString field <> ": " <> a a'
+instance Contravariant JSONObjectBuilder where
+  contramap _ ObjEmpty = ObjEmpty
+  contramap f (ObjAlways lFirst lNext) = ObjAlways (lFirst . f) (lNext . f)
+  contramap f (ObjMaybe lFirst lNext) = ObjMaybe (lFirst . f) (lNext . f)
+  {-# INLINE contramap #-}
 
-instance JSONTupleSerializer JSONCommaBuilder where
-  serializeItemWith (JSONBuilder a) = JSONCommaBuilder $ Written . a
+instance Divisible JSONObjectBuilder where
+  conquer = ObjEmpty
+  {-# INLINE conquer #-}
+
+  divide split ObjEmpty r = contramap (snd . split) r
+  divide split l ObjEmpty = contramap (fst . split) l
+  divide split (ObjAlways lFirst lNext) (ObjAlways _ rNext) =
+    ObjAlways
+      (\a -> case split a of (b, c) -> lFirst b <> rNext c)
+      (\a -> case split a of (b, c) -> lNext b <> rNext c)
+  divide split (ObjAlways lFirst lNext) (ObjMaybe _ rNext) =
+    ObjAlways
+      (\a -> case split a of (b, c) -> lFirst b <> rNext c)
+      (\a -> case split a of (b, c) -> lNext b <> rNext c)
+  divide split (ObjMaybe lFirst lNext) (ObjAlways rFirst rNext) =
+    ObjAlways
+      (\a -> case split a of (b, c) -> lFirst b (rFirst c) (\lb -> lb <> rNext c))
+      (\a -> case split a of (b, c) -> lNext b <> rNext c)
+  divide split (ObjMaybe lFirst lNext) (ObjMaybe rFirst rNext) =
+    ObjMaybe
+      (\a kEmpty kNonEmpty -> case split a of (b, c) -> lFirst b (rFirst c kEmpty kNonEmpty) (\lb -> kNonEmpty (lb <> rNext c)))
+      (\a -> case split a of (b, c) -> lNext b <> rNext c)
+  {-# INLINE divide #-}
+
+instance JSONObjectSerializer JSONObjectBuilder where
+  serializeFieldWith field (JSONBuilder enc) =
+    let !firstPrefix = encodeFieldPrefixStrict field
+        !nextPrefix = encodeCommaFieldPrefixStrict field
+     in ObjAlways
+          (\arg -> B.byteString firstPrefix <> enc arg)
+          (\arg -> B.byteString nextPrefix <> enc arg)
+  {-# INLINE serializeFieldWith #-}
+
+  serializeJust field (JSONBuilder enc) =
+    let !firstPrefix = encodeFieldPrefixStrict field
+        !nextPrefix = encodeCommaFieldPrefixStrict field
+     in ObjMaybe
+          ( \case
+              Nothing -> \kEmpty _ -> kEmpty
+              Just a' -> \_ kNonEmpty -> kNonEmpty (B.byteString firstPrefix <> enc a')
+          )
+          ( \case
+              Nothing -> mempty
+              Just a' -> B.byteString nextPrefix <> enc a'
+          )
+  {-# INLINE serializeJust #-}
+
+instance Contravariant JSONTupleBuilder where
+  contramap _ TupleEmpty = TupleEmpty
+  contramap f (TupleNonEmpty g) = TupleNonEmpty (g . f)
+  {-# INLINE contramap #-}
+
+instance Divisible JSONTupleBuilder where
+  conquer = TupleEmpty
+  {-# INLINE conquer #-}
+
+  divide split TupleEmpty r = contramap (snd . split) r
+  divide split l TupleEmpty = contramap (fst . split) l
+  divide split (TupleNonEmpty f) (TupleNonEmpty g) =
+    TupleNonEmpty $ \a -> case split a of
+      (b, c) -> f b <> B.char7 ',' <> g c
+  {-# INLINE divide #-}
+
+instance JSONTupleSerializer JSONTupleBuilder where
+  serializeItemWith (JSONBuilder enc) = TupleNonEmpty enc
+  {-# INLINE serializeItemWith #-}
 
 instance Selectable JSONBuilder where
   giveUp f = JSONBuilder $ \a -> absurd (f a)
+  {-# INLINE giveUp #-}
+
   select sel serL serR = JSONBuilder $ \a ->
     case sel a of
       Left lhs -> runJSONBuilder serL lhs
       Right rhs -> runJSONBuilder serR rhs
+  {-# INLINE select #-}
 
 instance JSONSerializer JSONBuilder where
-  serializeObject (JSONCommaBuilder f) = JSONBuilder $ \a ->
-    case f a of
-      Written bu -> "{" <> bu <> "}"
-      Empty -> "{}"
-  serializeTuple (JSONCommaBuilder f) = JSONBuilder $ \a ->
-    case f a of
-      Written bu -> "[" <> bu <> "]"
-      Empty -> "[]"
-  serializeDictionary (JSONBuilder t) = JSONBuilder $ \a ->
-    "{" <> runCommaSep (foldMap (\(k, v) -> Written (serializeKV t k v)) a) <> "}"
-  serializeText = JSONBuilder $ \t -> serializeQuotedString t
-  serializeTextConstant = JSONBuilder . const . serializeQuotedString
-  serializeNumber = JSONBuilder $ \a -> scientificBuilder a
-  serializeNull = JSONBuilder $ const "null"
+  serializeObject ObjEmpty = JSONBuilder $ const (BE.byteStringCopy bsEmptyObj)
+  serializeObject (ObjAlways fFirst _) = JSONBuilder $ \a ->
+    B.char7 '{' <> fFirst a <> B.char7 '}'
+  serializeObject (ObjMaybe fFirst _) = JSONBuilder $ \a ->
+    fFirst a (BE.byteStringCopy bsEmptyObj) (\b -> B.char7 '{' <> b <> B.char7 '}')
+  {-# INLINE serializeObject #-}
+
+  serializeTuple TupleEmpty = JSONBuilder $ const (BE.byteStringCopy bsEmptyArr)
+  serializeTuple (TupleNonEmpty f) = JSONBuilder $ \a ->
+    B.char7 '[' <> f a <> B.char7 ']'
+  {-# INLINE serializeTuple #-}
+
+  serializeDictionary (JSONBuilder enc) = JSONBuilder $ \xs ->
+    B.char7 '{' <> foldr step (\_ -> B.char7 '}') xs True
+    where
+      step (k, v) next !isFirst =
+        (if isFirst then serializeQuotedString k else B.char7 ',' <> serializeQuotedString k)
+          <> BE.byteStringCopy bsColonSpace
+          <> enc v
+          <> next False
+  {-# INLINE serializeDictionary #-}
+
+  serializeText = JSONBuilder serializeQuotedString
+  {-# INLINE serializeText #-}
+
+  serializeTextConstant t =
+    let !bs = encodeQuotedStringStrict t
+     in JSONBuilder $ const (B.byteString bs)
+  {-# INLINE serializeTextConstant #-}
+
+  serializeNumber = JSONBuilder scientificBuilder
+  {-# INLINE serializeNumber #-}
+
+  serializeInt = JSONBuilder B.intDec
+  {-# INLINE serializeInt #-}
+
+  serializeInteger = JSONBuilder B.integerDec
+  {-# INLINE serializeInteger #-}
+
+  serializeFloat = JSONBuilder $ \f ->
+    if isNaN f || isInfinite f then BE.byteStringCopy bsNull else B.floatDec f
+  {-# INLINE serializeFloat #-}
+
+  serializeDouble = JSONBuilder $ \d ->
+    if isNaN d || isInfinite d then BE.byteStringCopy bsNull else B.doubleDec d
+  {-# INLINE serializeDouble #-}
+
+  serializeNull = JSONBuilder $ const (BE.byteStringCopy bsNull)
+  {-# INLINE serializeNull #-}
+
   serializeBool = JSONBuilder $ \case
-    True -> "true"
-    False -> "false"
-  serializeArray = JSONBuilder $ \array ->
-    case foldMap (Written . runJSONBuilder toJSON) array of
-      Empty -> "[]"
-      Written n -> "[" <> n <> "]"
+    True -> BE.byteStringCopy bsTrue
+    False -> BE.byteStringCopy bsFalse
+  {-# INLINE serializeBool #-}
+
+  serializeArray = JSONBuilder $ \case
+    [] -> BE.byteStringCopy bsEmptyArr
+    (x : xs) ->
+      let !(JSONBuilder enc) = toJSON
+          go [] = B.char7 ']'
+          go (y : ys) = B.char7 ',' <> enc y <> go ys
+       in B.char7 '[' <> enc x <> go xs
+  {-# INLINE serializeArray #-}
 
 -- | Serialize a Haskell datatype to a 'Builder'.
 --
@@ -138,7 +255,9 @@ instance JSONSerializer JSONBuilder where
 -- in order to (more or less) directly serialize some JSON object to a file handle.
 toJSONAsBuilder :: (ToJSON a) => a -> Builder
 toJSONAsBuilder = runJSONBuilder toJSON
+{-# INLINE toJSONAsBuilder #-}
 
 -- | Serialize a Haskell datatype to a lazy ByteString.
 toJSONViaBuilder :: (ToJSON a) => a -> LBS.ByteString
 toJSONViaBuilder = toLazyByteString . runJSONBuilder toJSON
+{-# INLINE toJSONViaBuilder #-}

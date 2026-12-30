@@ -23,6 +23,7 @@ common build-deps
       jordan >= 0.2.0.0 && <=3
     , aeson
     , bytestring
+    , containers
     , deepseq
     , text
     , transformers

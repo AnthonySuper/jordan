@@ -176,7 +176,7 @@ basicWritingSpec writeJSON = do
     it "writes an array with two items" $ do
       writeJSON [(), ()] `shouldBe` "[null,null]"
     it "writes the number 1" $ do
-      writeJSON (1 :: Int) `shouldBe` "1.0"
+      writeJSON (1 :: Int) `shouldBe` "1"
     it "writes the number 1.5" $ do
       writeJSON (1.5 :: Double) `shouldBe` "1.5"
 
