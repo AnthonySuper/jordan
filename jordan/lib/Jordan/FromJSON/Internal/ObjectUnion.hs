@@ -62,6 +62,7 @@ data UnionKeyMeta = UnionKeyMeta
   { ukmNameUtf8 :: !BS.ByteString,
     ukmHash :: !Word,
     ukmKid :: !Int,
+    ukmPresentMask :: !Word,
     ukmConstTable :: !(Maybe ConstDispatchTable)
   }
 
@@ -87,6 +88,7 @@ data CompiledObjectUnion p a = CompiledObjectUnion
     couKeyTableMask :: !Int,
     couVariants :: !(SmallArr (VariantInfo p a)),
     couEmptyWinner :: Maybe a,
+    couEmptyReqMask :: !Word,
     couHasDupOwnFields :: !Bool
   }
 
@@ -112,15 +114,18 @@ compileObjectUnion extractConst variants =
       !numKeys = Map.size keyToId
       !orderedKeys = reverse revKeys
 
-      -- For each unified key ID, collect (variantIdx, TextConstInfo) for constant-tagged fields.
+      -- For each unified key ID, collect (variantIdx, TextConstInfo) for constant-tagged fields,
+      -- and the bitmask of variants that declare this key.
       !constMap = foldl' (collectConsts keyToId) IM.empty indexedVariants
+      !presentMap = foldl' (collectPresent keyToId) IM.empty indexedVariants
 
       -- Build UnionKeyMeta array.
       !keyMetas =
         [ let !ct = case IM.lookup kid constMap of
                 Nothing -> Nothing
                 Just pairs -> Just (buildConstTable allMask pairs)
-           in UnionKeyMeta utf8 h kid ct
+              !pm = IM.findWithDefault 0 kid presentMap
+           in UnionKeyMeta utf8 h kid pm ct
           | (kid, utf8, h) <- orderedKeys
         ]
       !keysArr = listToSmallArr numKeys keyMetas
@@ -135,6 +140,11 @@ compileObjectUnion extractConst variants =
 
       -- First variant that accepts {}.
       !emptyWinner = findEmptyWinner variants
+      !emptyReqMask =
+        foldl'
+          (\m (vIdx, co) -> if null (coRequiredSlots co) then m .|. (1 `shiftL` vIdx) else m)
+          0
+          indexedVariants
    in CompiledObjectUnion
         { couNumVariants = numV,
           couAllMask = allMask,
@@ -144,6 +154,7 @@ compileObjectUnion extractConst variants =
           couKeyTableMask = keyTblMask,
           couVariants = variantsArr,
           couEmptyWinner = emptyWinner,
+          couEmptyReqMask = emptyReqMask,
           couHasDupOwnFields = hasDupOwn
         }
   where
@@ -165,6 +176,20 @@ compileObjectUnion extractConst variants =
                         let !kid = Map.size km
                          in go (i + 1) (Map.insert utf8 kid km) ((kid, utf8, h) : a) ownSet' d'
        in go 0 kmap acc Map.empty dupOwn
+
+    collectPresent !kmap !acc (vIdx, co) =
+      let !flds = coFields co
+          !nf = coNumFields co
+          !vBit = (1 :: Word) `shiftL` vIdx
+          go !i !m
+            | i >= nf = m
+            | otherwise =
+                let !(I# i#) = i
+                    !fm = indexFieldMeta flds i#
+                 in case Map.lookup (fmNameUtf8 fm) kmap of
+                      Nothing -> go (i + 1) m
+                      Just !kid -> go (i + 1) (IM.insertWith (.|.) kid vBit m)
+       in go 0 acc
 
     collectConsts !kmap !acc (vIdx, co) =
       let !nf = coNumFields co

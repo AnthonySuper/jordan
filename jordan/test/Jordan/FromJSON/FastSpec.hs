@@ -216,6 +216,17 @@ instance FromJSON PairTree where
     (PLeaf <$> fromJSON)
       <> parseTuple (PPair <$> consumeItem <*> consumeItem)
 
+-- | Recursive TagInField sum types (both Branch-first and Leaf-first) to verify O(N) decoding.
+data DeepChainA = DeepWrapA !DeepChainA | DeepEndA !Int
+  deriving (Eq, Show, Generic)
+
+instance FromJSON DeepChainA
+
+data DeepChainB = DeepEndB !Int | DeepWrapB !DeepChainB
+  deriving (Eq, Show, Generic)
+
+instance FromJSON DeepChainB
+
 parse70VariantUnion :: forall p. JSONParser p => p (Int, Int)
 parse70VariantUnion =
   foldr1 (<>) [mkVar i | i <- [0 :: Int .. 69]]
@@ -743,6 +754,23 @@ spec = describe "Jordan.FromJSON.Fast" $ do
       parseOrReport @PairTree bs `shouldBe` expected
       parseViaAttoparsec @PairTree bs `shouldBe` expected
       parseFast @PairTree "42" `shouldBe` Right (PLeaf 42)
+
+    it "decodes deep recursive TagInField sums in linear time regardless of constructor order" $ do
+      let depth = 4000 :: Int
+          mkChainA 0 = "{\"DeepEndA\":42}"
+          mkChainA n = "{\"DeepWrapA\":" <> mkChainA (n - 1) <> "}"
+          mkValA 0 = DeepEndA 42
+          mkValA n = DeepWrapA (mkValA (n - 1))
+          mkChainB 0 = "{\"DeepEndB\":42}"
+          mkChainB n = "{\"DeepWrapB\":" <> mkChainB (n - 1) <> ",\"ignored\":1}"
+          mkValB 0 = DeepEndB 42
+          mkValB n = DeepWrapB (mkValB (n - 1))
+      parseFast @DeepChainA (mkChainA depth) `shouldBe` Right (mkValA depth)
+      parseFast @DeepChainB (mkChainB depth) `shouldBe` Right (mkValB depth)
+      -- Left-bias when both constructors appear in the same object:
+      let collideB = "{\"DeepWrapB\":{\"DeepEndB\":1},\"DeepEndB\":99}"
+      parseFast @DeepChainB collideB `shouldBe` Right (DeepEndB 99)
+      parseOrReport @DeepChainB collideB `shouldBe` Right (DeepEndB 99)
 
     it "handles all key permutations identically for tagged unions" $ do
       let kvs = ["\"type\":\"alpha\"", "\"id\":7", "\"name\":\"perm\"", "\"score\":1.5", "\"extra\":[1,true]"]

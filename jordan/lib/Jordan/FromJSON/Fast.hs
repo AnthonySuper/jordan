@@ -706,9 +706,20 @@ runSequentialUnion ::
   Int# ->
   State# RealWorld ->
   (# State# RealWorld, FastRes a #)
-runSequentialUnion cou fpc addr# objOff# end# s0 =
+runSequentialUnion cou = runSequentialUnionFrom cou 0#
+
+runSequentialUnionFrom ::
+  CompiledObjectUnion FastParser a ->
+  Int# ->
+  ForeignPtrContents ->
+  Addr# ->
+  Int# ->
+  Int# ->
+  State# RealWorld ->
+  (# State# RealWorld, FastRes a #)
+runSequentialUnionFrom cou startIdx# fpc addr# objOff# end# s0 =
   let !(I# numV#) = couNumVariants cou
-   in go 0# numV# s0
+   in go startIdx# numV# s0
   where
     go i# numV# s
       | isTrue# (i# >=# numV#) = (# s, (# (# #) | #) #)
@@ -847,10 +858,25 @@ afterKeyNoOffsets cou fpc addr# objOff# end# afterKeyOff# kid# live# s =
                               | otherwise ->
                                   enterDeferred cou fpc addr# objOff# end# numKeys# kid# valOff# afterVal# live'# s
                         Nothing ->
-                          let !afterVal# = skipValue# addr# valOff# end#
-                           in if isTrue# (afterVal# <# 0#)
-                                then (# s, (# (# #) | #) #)
-                                else enterDeferred cou fpc addr# objOff# end# numKeys# kid# valOff# afterVal# live# s
+                          let !(W# pmask#) = ukmPresentMask ukm
+                              !presentLive# = and# live# pmask#
+                           in if isSingleBit# presentLive#
+                                then
+                                  let !v# = word2Int# (ctz# presentLive#)
+                                      !vi = indexVariantInfo cou v#
+                                      !co = viCompiled vi
+                                   in if coNumFields co <= wordBitSize
+                                        then trySingleUniqueNoOffsets cou vi co fpc addr# objOff# end# numKeys# kid# valOff# live# v# s
+                                        else
+                                          let !afterVal# = skipValue# addr# valOff# end#
+                                           in if isTrue# (afterVal# <# 0#)
+                                                then (# s, (# (# #) | #) #)
+                                                else enterDeferred cou fpc addr# objOff# end# numKeys# kid# valOff# afterVal# live# s
+                                else
+                                  let !afterVal# = skipValue# addr# valOff# end#
+                                   in if isTrue# (afterVal# <# 0#)
+                                        then (# s, (# (# #) | #) #)
+                                        else enterDeferred cou fpc addr# objOff# end# numKeys# kid# valOff# afterVal# live# s
 
 afterValNoOffsets ::
   CompiledObjectUnion FastParser a ->
@@ -901,6 +927,127 @@ transitionSingleNoOffsets vi co fpc addr# end# kid# valOff# afterVal# s0 =
                         let !seen# = uncheckedShiftL# 1## slot#
                          in runSmallAfterVal co fpc addr# end# actionsArr# readResult afterSlotVal# seen# reqMask# s3
 {-# INLINE transitionSingleNoOffsets #-}
+
+-- | Parse a field whose key belongs to a single live variant directly without
+-- pre-scanning the value with 'skipValue#'. Avoids O(N^2) re-scanning on deep
+-- recursive 'TagInField' sum types regardless of constructor ordering.
+trySingleUniqueNoOffsets ::
+  CompiledObjectUnion FastParser a ->
+  VariantInfo FastParser a ->
+  CompiledObject FastParser a ->
+  ForeignPtrContents ->
+  Addr# ->
+  Int# ->
+  Int# ->
+  Int# ->
+  Int# ->
+  Int# ->
+  Word# ->
+  Int# ->
+  State# RealWorld ->
+  (# State# RealWorld, FastRes a #)
+trySingleUniqueNoOffsets cou vi co fpc addr# objOff# end# numKeys# kid# valOff# live# v# s0 =
+  case initObjectSlots# co s0 of
+    (# s1, actionsArr#, readResult #) ->
+      let !(W# reqMask#) = coRequiredMask co
+          !slot# = findVariantSlotForKid# vi kid#
+       in case indexSmallArray# actionsArr# slot# of
+            (# SlotAction {saParser = fpP, saWrite = writeSlot} #) ->
+              case runFastParser fpP fpc addr# valOff# end# s1 of
+                (# s2, (# (# #) | #) #) ->
+                  let !live'# = and# live# (not# (uncheckedShiftL# 1## v#))
+                   in if isTrue# (eqWord# live'# 0##)
+                        then (# s2, (# (# #) | #) #)
+                        else
+                          let !afterSkip# = skipValue# addr# valOff# end#
+                           in if isTrue# (afterSkip# <# 0#)
+                                then (# s2, (# (# #) | #) #)
+                                else afterValNoOffsets cou fpc addr# objOff# end# afterSkip# live'# s2
+                (# s2, (# | (# afterSlotVal#, val #) #) #) ->
+                  case writeSlot val s2 of
+                    s3 ->
+                      let !seenMask# = uncheckedShiftL# 1## slot#
+                          !o2# = skipSpace# addr# afterSlotVal# end#
+                          !earlierMask# = minusWord# (uncheckedShiftL# 1## v#) 1##
+                          !(W# emptyReq#) = couEmptyReqMask cou
+                          !earlierEmpty# = and# (and# live# earlierMask#) emptyReq#
+                       in if isTrue# (o2# >=# end#)
+                            then (# s3, (# (# #) | #) #)
+                            else case byteAt# addr# o2# of
+                              125## ->
+                                if isTrue# (eqWord# earlierEmpty# 0##)
+                                  && isTrue# (eqWord# (and# seenMask# reqMask#) reqMask#)
+                                  then case readResult s3 of
+                                    (# s4, res #) -> (# s4, (# | (# o2# +# 1#, res #) #) #)
+                                  else runSequentialUnion cou fpc addr# objOff# end# s3
+                              44## ->
+                                let !nextKeyOff# = skipSpace# addr# (o2# +# 1#) end#
+                                 in if isTrue# (v# ==# word2Int# (ctz# live#))
+                                      then case runSmallLoopKV co fpc addr# end# actionsArr# readResult nextKeyOff# seenMask# reqMask# s3 of
+                                        (# s4, (# (# #) | #) #) ->
+                                          runSequentialUnionFrom cou (v# +# 1#) fpc addr# objOff# end# s4
+                                        ok -> ok
+                                      else
+                                        if isTrue# (eqWord# earlierEmpty# 0##)
+                                          && isTrue# (eqWord# (and# seenMask# reqMask#) reqMask#)
+                                          then finishUniqueTrailingKeys cou readResult fpc addr# objOff# end# nextKeyOff# s3
+                                          else enterDeferred cou fpc addr# objOff# end# numKeys# kid# valOff# afterSlotVal# live# s3
+                              _ -> (# s3, (# (# #) | #) #)
+
+-- | Finish scanning trailing unknown keys after a unique-key variant already
+-- satisfied all its required fields. Falls back to sequential if another known
+-- union key appears (e.g. a higher-priority variant's key later in the object).
+finishUniqueTrailingKeys ::
+  CompiledObjectUnion FastParser a ->
+  (State# RealWorld -> (# State# RealWorld, a #)) ->
+  ForeignPtrContents ->
+  Addr# ->
+  Int# ->
+  Int# ->
+  Int# ->
+  State# RealWorld ->
+  (# State# RealWorld, FastRes a #)
+finishUniqueTrailingKeys cou readResult fpc addr# objOff# end# o0# s0 =
+  if isTrue# (o0# >=# end#) || isTrue# (neWord# (byteAt# addr# o0#) 34##)
+    then (# s0, (# (# #) | #) #)
+    else
+      let !keyStart# = o0# +# 1#
+       in case scanSimpleKey# addr# keyStart# end# of
+            (# closeQ#, keyHash# #)
+              | isTrue# (closeQ# >=# 0#) ->
+                  let !kid# = lookupUnionKeyAddr# cou addr# keyStart# (closeQ# -# keyStart#) keyHash#
+                   in checkTrailingKey (closeQ# +# 1#) kid# s0
+              | isTrue# (closeQ# ==# (-2#)) ->
+                  case parseText# fpc addr# keyStart# end# of
+                    (# afterEsc#, txt #)
+                      | isTrue# (afterEsc# <# 0#) -> (# s0, (# (# #) | #) #)
+                      | otherwise ->
+                          let !kid# = lookupUnionKeyBS# cou (encodeUtf8 txt)
+                           in checkTrailingKey afterEsc# kid# s0
+              | otherwise -> (# s0, (# (# #) | #) #)
+  where
+    checkTrailingKey afterKeyOff# kid# s =
+      if isTrue# (kid# >=# 0#)
+        then runSequentialUnion cou fpc addr# objOff# end# s
+        else
+          let !o1# = skipSpace# addr# afterKeyOff# end#
+           in if isTrue# (o1# >=# end#) || isTrue# (neWord# (byteAt# addr# o1#) 58##)
+                then (# s, (# (# #) | #) #)
+                else
+                  let !valOff# = skipSpace# addr# (o1# +# 1#) end#
+                      !afterVal# = skipValue# addr# valOff# end#
+                   in if isTrue# (afterVal# <# 0#)
+                        then (# s, (# (# #) | #) #)
+                        else
+                          let !o2# = skipSpace# addr# afterVal# end#
+                           in if isTrue# (o2# >=# end#)
+                                then (# s, (# (# #) | #) #)
+                                else case byteAt# addr# o2# of
+                                  44## -> finishUniqueTrailingKeys cou readResult fpc addr# objOff# end# (skipSpace# addr# (o2# +# 1#) end#) s
+                                  125## ->
+                                    case readResult s of
+                                      (# s1, res #) -> (# s1, (# | (# o2# +# 1#, res #) #) #)
+                                  _ -> (# s, (# (# #) | #) #)
 
 -- | Allocate offsetsArr#, store the first known key, and enter Phase 2.
 enterDeferred ::
