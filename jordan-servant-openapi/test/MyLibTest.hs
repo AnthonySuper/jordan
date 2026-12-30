@@ -33,6 +33,10 @@ data Widget = Widget {widgetName :: Text, widgetQty :: Int}
   deriving (Show, Eq, Generic)
   deriving anyclass (FromJSON, ToJSON)
 
+newtype OptWidget = OptWidget {optWidgetName :: Maybe Text}
+  deriving (Show, Eq, Generic)
+  deriving anyclass (FromJSON, ToJSON)
+
 #if MIN_VERSION_servant(0,20,3)
 type WidgetMultiResponses =
   '[ Respond 200 "ok" (ViaJordan Widget),
@@ -53,6 +57,7 @@ type TestAPI =
     :<|> "query" :> RequiredJordanQuery "w" Widget :> Get '[JSON] (ViaJordan Widget)
 #if MIN_VERSION_servant(0,20,2)
     :<|> "deep" :> DeepQuery "w" (ViaJordan Widget) :> Get '[JSON] (ViaJordan Widget)
+    :<|> "deep-opt" :> DeepQuery "w" (ViaJordan OptWidget) :> Get '[JSON] (ViaJordan OptWidget)
 #endif
 #if MIN_VERSION_servant(0,20,3)
     :<|> "multi" :> Capture "name" Text :> MultiVerb 'GET '[JSON] WidgetMultiResponses WidgetLookup
@@ -77,9 +82,12 @@ main = hspec $ describe "Jordan.Servant.OpenApi" $ do
     mErr `shouldSatisfy` (/= Nothing)
 
 #if MIN_VERSION_servant(0,20,2)
-  it "documents Servant DeepQuery with ViaJordan as StyleDeepObject" $ do
+  it "documents Servant DeepQuery with ViaJordan as StyleDeepObject and accurate required flag" $ do
     let mOp = spec ^? paths . ix "/deep" . get . _Just
     (mOp >>= (^? parameters . ix 0 . _Inline . style) >>= id) `shouldBe` Just StyleDeepObject
+    (mOp >>= (^? parameters . ix 0 . _Inline . required) >>= id) `shouldBe` Just True
+    let mOptOp = spec ^? paths . ix "/deep-opt" . get . _Just
+    (mOptOp >>= (^? parameters . ix 0 . _Inline . required) >>= id) `shouldBe` Just False
 #endif
 
 #if MIN_VERSION_servant(0,20,3)

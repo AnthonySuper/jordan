@@ -32,6 +32,7 @@ import GHC.TypeLits
 import Jordan
 import Jordan.OpenAPI
 import Jordan.Servant
+import Jordan.Servant.Query (parseDeepQuery)
 import Jordan.Types.JSONError
 import Network.HTTP.Media
 import Servant.API
@@ -89,6 +90,9 @@ instance forall a sub baseKey. (HasOpenApi sub, FromJSON a, KnownSymbol baseKey)
       & components . schemas %~ (<> defs)
     where
       (defs, ref) = runDeclare (getFromRef (Proxy @a)) mempty
+      isRequired = case parseDeepQuery @a [] of
+        Left _ -> True
+        Right _ -> False
       parameter :: Param
       parameter =
         mempty
@@ -98,6 +102,7 @@ instance forall a sub baseKey. (HasOpenApi sub, FromJSON a, KnownSymbol baseKey)
           & explode ?~ True
           & allowReserved ?~ False
           & schema ?~ ref
+          & required ?~ isRequired
 #endif
 
 errorResponse :: Declare (Definitions Schema) Response
