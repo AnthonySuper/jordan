@@ -12,6 +12,7 @@
 
 module Jordan.Servant
   ( JordanJSON,
+    PlainJordanJSON,
     ReportingRequestBody,
     JordanQuery',
     RequiredJordanQuery,
@@ -20,12 +21,10 @@ module Jordan.Servant
   )
 where
 
-import Data.Attoparsec.ByteString.Lazy (parseOnly)
+import qualified Data.ByteString.Lazy as LBS
 import Data.Proxy (Proxy (..))
-import Data.Typeable (Proxy (..))
-import Jordan.FromJSON.Attoparsec (attoparsecParser)
 import Jordan.FromJSON.Class (FromJSON (..))
-import Jordan.FromJSON.UnboxedReporting (parseOrReport)
+import Jordan.FromJSON.Fast (parseFast)
 import Jordan.Servant.Query
   ( JordanQuery',
     OptionalJordanQuery,
@@ -34,10 +33,7 @@ import Jordan.Servant.Query
 import Jordan.Servant.Response (ViaJordan (..))
 import Jordan.ToJSON.Builder (toJSONViaBuilder)
 import Jordan.ToJSON.Class (ToJSON (..))
-import Jordan.Types.JSONError (JSONError)
-import Network.HTTP.Media (matchContent)
 import Network.HTTP.Media.MediaType ((//), (/:))
-import Network.HTTP.Types.Header (hContentType)
 import Servant.API
   ( Accept (..),
     HasLink (..),
@@ -48,9 +44,9 @@ import Servant.API
 
 -- | Servant content type that lets you render or parse via Jordan.
 --
--- Note: It is generally better to use 'ViaJordan' instead, which gets you nice API documentation.
--- However, you might want to slowly migrate your API to Jordan.
--- In this case, you can use this as a content type.
+-- Note: It is generally better to use 'ViaJordan' or 'PlainJordanJSON' instead.
+-- However, you might want to slowly migrate your API to Jordan while negotiating
+-- a custom media type parameter.
 data JordanJSON
 
 -- | Jordan JSON will have a content type of @ application/json; haskell-encoder=jordan; encoding=utf-8 @.
@@ -66,10 +62,30 @@ instance Accept JordanJSON where
 instance (ToJSON a) => MimeRender JordanJSON a where
   mimeRender Proxy = toJSONViaBuilder
 
--- | Parses directly from a lazy bytestring via Attoparsec
+-- | Parses via Jordan's fast byte-scanning parser ('parseFast').
 instance (FromJSON a) => MimeUnrender JordanJSON a where
-  mimeUnrender Proxy = parseOnly attoparsecParser
-  mimeUnrenderWithType Proxy _ = parseOnly attoparsecParser
+  mimeUnrender Proxy = parseFast . LBS.toStrict
+  mimeUnrenderWithType Proxy _ = parseFast . LBS.toStrict
+
+-- | Standard @application/json@ content type backed by Jordan's fast parser
+-- ('parseFast') and builder ('toJSONViaBuilder').
+--
+-- Useful with 'Servant.API.MultiVerb.RespondAs' or standard verbs when you want
+-- standard @application/json@ headers without wrapping types in 'ViaJordan'.
+data PlainJordanJSON
+
+instance Accept PlainJordanJSON where
+  contentType Proxy = "application" // "json"
+  contentTypes p@Proxy =
+    pure (contentType p)
+      <> pure (("application" // "json") /: ("charset", "utf-8"))
+
+instance (ToJSON a) => MimeRender PlainJordanJSON a where
+  mimeRender Proxy = toJSONViaBuilder
+
+instance (FromJSON a) => MimeUnrender PlainJordanJSON a where
+  mimeUnrender Proxy = parseFast . LBS.toStrict
+  mimeUnrenderWithType Proxy _ = parseFast . LBS.toStrict
 
 -- | A parameter for use with Servant, which lets you parse the request body or report parse errors to the user.
 -- It is different from using the existing ReqBody param from Servant in that it will give a detailed report of why the format of the request

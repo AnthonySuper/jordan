@@ -69,7 +69,7 @@ serverMain = do
   putStrLn "wrote file"
   env <- newEnv
   run 8000 $
-    gzip def $
+    gzip defaultGzipSettings $
       serve (Proxy :: Proxy API) $
         hoistServer (Proxy @API) toHandler $
           hoistServer (Proxy @API) (runWithEnv env) handler

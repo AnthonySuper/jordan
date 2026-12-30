@@ -14,7 +14,6 @@ module Jordan.Servant.Query.Parse where
 
 import Control.Applicative (Alternative (..), Applicative (..))
 import Control.Monad
-import Control.Parallel
 import qualified Data.Attoparsec.ByteString as AP
 import Data.Bifunctor
 import qualified Data.ByteString as BS
@@ -23,7 +22,6 @@ import Data.Maybe (mapMaybe)
 import Data.Monoid
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeUtf8', encodeUtf8)
-import Debug.Trace
 import GHC.Generics
 import Jordan (parseViaAttoparsec)
 import Jordan.FromJSON.Class
@@ -117,17 +115,13 @@ instance Monad QueryParser where
       Left s -> Left s
       Right (a, q') -> runQueryParser (transform a) read q'
 
--- | Alternative tries the left, than the right.
---
--- Both brances will be sparked off and tried in parallel.
+-- | Alternative tries the left, then the right.
 instance Alternative QueryParser where
   empty = QueryParser $ \_ _ -> Left "Alternative.Empty"
   lhs <|> rhs = QueryParser $ \bs q ->
-    let lhsR = runQueryParser lhs bs q
-        rhsR = runQueryParser rhs bs q
-     in rhsR `par` lhsR `pseq` case lhsR of
-          Right _ -> lhsR
-          Left _ -> rhsR
+    case runQueryParser lhs bs q of
+      Right res -> Right res
+      Left _ -> runQueryParser rhs bs q
 
 peekTransformedKeyHead :: QueryParser QueryKey
 peekTransformedKeyHead = QueryParser $ \transform q ->
@@ -348,3 +342,20 @@ hasQueryAtKey k q = not (null $ transformToKey k q)
 -- | Like 'parseQueryAtKeyWith', but uses the 'FromJSON' instance, which is what you want 90% of the time.
 parseQueryAtKey :: (FromJSON a) => T.Text -> Query -> Either String a
 parseQueryAtKey = parseQueryAtKeyWith fromJSON
+
+-- | Parse a Servant 'Servant.API.QueryString.DeepQuery' parameter list using an explicit Jordan parser.
+parseDeepQueryWith ::
+  (forall jsonParser. (JSONParser jsonParser) => jsonParser a) ->
+  [([T.Text], Maybe T.Text)] ->
+  Either String a
+parseDeepQueryWith (JordanQueryParser (QueryParser q)) params =
+  fst <$> q Just (map toEntry params)
+  where
+    toComp t
+      | T.null t = EmptyBraces
+      | otherwise = BracedValue t
+    toEntry (ks, mv) = (QueryKey (map toComp ks), encodeUtf8 <$> mv)
+
+-- | Parse a Servant 'Servant.API.QueryString.DeepQuery' parameter list via 'FromJSON'.
+parseDeepQuery :: (FromJSON a) => [([T.Text], Maybe T.Text)] -> Either String a
+parseDeepQuery = parseDeepQueryWith fromJSON
