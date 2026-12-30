@@ -79,8 +79,9 @@ instance J.FromJSON Polygon where
   fromJSON =
     J.nameParser "GeoJSON.Polygon.Input" $
       J.parseObject
-        ( J.parseFieldWith "type" (J.parseTextConstant "Polygon")
-            *> J.parseFieldWith "coordinates" (Polygon <$> J.fromJSON)
+        ( (\() x -> x)
+            <$> J.parseFieldWith "type" (J.parseTextConstant "Polygon")
+            <*> J.parseFieldWith "coordinates" (Polygon <$> J.fromJSON)
         )
   {-# INLINE fromJSON #-}
 
@@ -99,8 +100,9 @@ newtype MultiPolygon = MultiPolygon {polygons :: [Polygon]}
 instance J.FromJSON MultiPolygon where
   fromJSON =
     J.parseObject $
-      J.parseFieldWith "type" (J.parseTextConstant "MultiPolygon")
-        *> J.parseFieldWith "coordinates" (MultiPolygon . map Polygon <$> J.fromJSON)
+      (\() x -> x)
+        <$> J.parseFieldWith "type" (J.parseTextConstant "MultiPolygon")
+        <*> J.parseFieldWith "coordinates" (MultiPolygon . map Polygon <$> J.fromJSON)
 
 instance A.FromJSON MultiPolygon where
   parseJSON (A.Object o) = do
@@ -143,8 +145,9 @@ instance J.FromJSON Feature where
   fromJSON =
     J.nameParser "GeoJSON.Feature.Input" $
       J.parseObject $
-        J.parseFieldWith "type" (J.parseTextConstant "Feature")
-          *> (Feature <$> J.parseField "geometry")
+        (\() x -> x)
+          <$> J.parseFieldWith "type" (J.parseTextConstant "Feature")
+          <*> (Feature <$> J.parseField "geometry")
   {-# INLINE fromJSON #-}
 
 instance A.FromJSON Feature where
@@ -163,8 +166,9 @@ instance J.FromJSON FeatureCollection where
   fromJSON =
     J.nameParser "GeoJSON.FeatureCollection.Input" $
       J.parseObject $
-        J.parseFieldWith "type" (J.parseTextConstant "FeatureCollection")
-          *> (FeatureCollection <$> J.parseField "features")
+        (\() x -> x)
+          <$> J.parseFieldWith "type" (J.parseTextConstant "FeatureCollection")
+          <*> (FeatureCollection <$> J.parseField "features")
   {-# INLINE fromJSON #-}
 
 instance A.FromJSON FeatureCollection where
