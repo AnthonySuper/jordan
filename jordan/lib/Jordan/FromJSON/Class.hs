@@ -431,9 +431,8 @@ instance {-# OVERLAPPABLE #-} (GFromJSON (C1 t f), Constructor t) => GFromJSON (
         TagInField -> field
       tagged =
         parseObject $
-          (\() x -> x)
-            <$> parseFieldWith "tag" (parseTextConstant name)
-            <*> parseFieldWith "val" (gFromJSON opts)
+          parseFieldWith @_ @() "tag" (parseTextConstant name)
+            *> parseFieldWith "val" (gFromJSON opts)
       field =
         parseObject $
           parseFieldWith name (gFromJSON opts)
