@@ -208,6 +208,14 @@ parse100KeyUnion =
              )
 
 -- | >64 variants union (70 variants -> exercises 64-variant chunking).
+data PairTree = PLeaf !Int | PPair !PairTree !PairTree
+  deriving (Eq, Show)
+
+instance FromJSON PairTree where
+  fromJSON =
+    (PLeaf <$> fromJSON)
+      <> parseTuple (PPair <$> consumeItem <*> consumeItem)
+
 parse70VariantUnion :: forall p. JSONParser p => p (Int, Int)
 parse70VariantUnion =
   foldr1 (<>) [mkVar i | i <- [0 :: Int .. 69]]
@@ -727,6 +735,14 @@ spec = describe "Jordan.FromJSON.Fast" $ do
             parseOrReportWith parse70VariantUnion bsLast `shouldBe` Right (i, i)
         )
         [0 :: Int, 31, 63, 64, 69]
+
+    it "handles recursive tuple parsers without hanging" $ do
+      let bs = "[[1,2],[3,[4,5]]]"
+          expected = Right (PPair (PPair (PLeaf 1) (PLeaf 2)) (PPair (PLeaf 3) (PPair (PLeaf 4) (PLeaf 5))))
+      parseFast @PairTree bs `shouldBe` expected
+      parseOrReport @PairTree bs `shouldBe` expected
+      parseViaAttoparsec @PairTree bs `shouldBe` expected
+      parseFast @PairTree "42" `shouldBe` Right (PLeaf 42)
 
     it "handles all key permutations identically for tagged unions" $ do
       let kvs = ["\"type\":\"alpha\"", "\"id\":7", "\"name\":\"perm\"", "\"score\":1.5", "\"extra\":[1,true]"]

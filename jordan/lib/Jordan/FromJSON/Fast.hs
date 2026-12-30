@@ -218,9 +218,9 @@ instance Applicative FastTupleParser where
   TuplePure f <*> TuplePure a = TuplePure (f a)
   TuplePure f <*> TupleParse pa = TupleParse (fmap f pa)
   TupleParse pf <*> TuplePure a = TupleParse (fmap ($ a) pf)
-  TupleParse (FastParser pf _) <*> TupleParse (FastParser pa _) =
+  TupleParse pf <*> TupleParse pa =
     TupleParse $ mkBasic $ \fpc addr# off# end# s0 ->
-      case pf fpc addr# off# end# s0 of
+      case runFastParser pf fpc addr# off# end# s0 of
         (# s1, (# (# #) | #) #) -> (# s1, (# (# #) | #) #)
         (# s1, (# | (# o1#, f #) #) #) ->
           let !o2# = skipSpace# addr# o1# end#
@@ -228,7 +228,7 @@ instance Applicative FastTupleParser where
                 then (# s1, (# (# #) | #) #)
                 else
                   let !o3# = skipSpace# addr# (o2# +# 1#) end#
-                   in case pa fpc addr# o3# end# s1 of
+                   in case runFastParser pa fpc addr# o3# end# s1 of
                         (# s2, (# (# #) | #) #) -> (# s2, (# (# #) | #) #)
                         (# s2, (# | (# o4#, a #) #) #) -> (# s2, (# | (# o4#, f a #) #) #)
   {-# INLINE (<*>) #-}
