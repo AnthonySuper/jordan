@@ -81,6 +81,62 @@ hexVal# w#
   | otherwise = -1#
 {-# INLINE hexVal# #-}
 
+-- | Validate one multibyte UTF-8 sequence starting at @off#@ where @b0# >= 0x80##@.
+-- Returns offset immediately after the UTF-8 sequence, or -1# if invalid per RFC 3629.
+skipUtf8Char# :: Addr# -> Int# -> Word# -> Int# -> Int#
+skipUtf8Char# addr# off# b0# end#
+  | isTrue# (geWord# b0# 0xC2##) && isTrue# (leWord# b0# 0xDF##) =
+      if isTrue# ((off# +# 1#) <# end#)
+        && isCont# (byteAt# addr# (off# +# 1#))
+        then off# +# 2#
+        else -1#
+  | isTrue# (geWord# b0# 0xE0##) && isTrue# (leWord# b0# 0xEF##) =
+      if isTrue# ((off# +# 2#) <# end#)
+        then
+          let !b1# = byteAt# addr# (off# +# 1#)
+              !b2# = byteAt# addr# (off# +# 2#)
+              !validB1 =
+                if isTrue# (eqWord# b0# 0xE0##)
+                  then isTrue# (geWord# b1# 0xA0##) && isTrue# (leWord# b1# 0xBF##)
+                  else
+                    if isTrue# (eqWord# b0# 0xED##)
+                      then isTrue# (geWord# b1# 0x80##) && isTrue# (leWord# b1# 0x9F##)
+                      else isCont# b1#
+           in if validB1 && isCont# b2#
+                then off# +# 3#
+                else -1#
+        else -1#
+  | isTrue# (geWord# b0# 0xF0##) && isTrue# (leWord# b0# 0xF4##) =
+      if isTrue# ((off# +# 3#) <# end#)
+        then
+          let !b1# = byteAt# addr# (off# +# 1#)
+              !b2# = byteAt# addr# (off# +# 2#)
+              !b3# = byteAt# addr# (off# +# 3#)
+              !validB1 =
+                if isTrue# (eqWord# b0# 0xF0##)
+                  then isTrue# (geWord# b1# 0x90##) && isTrue# (leWord# b1# 0xBF##)
+                  else
+                    if isTrue# (eqWord# b0# 0xF4##)
+                      then isTrue# (geWord# b1# 0x80##) && isTrue# (leWord# b1# 0x8F##)
+                      else isCont# b1#
+           in if validB1 && isCont# b2# && isCont# b3#
+                then off# +# 4#
+                else -1#
+        else -1#
+  | otherwise = -1#
+  where
+    isCont# w# = isTrue# (eqWord# (and# w# 0xC0##) 0x80##)
+{-# INLINE skipUtf8Char# #-}
+
+hashRange# :: Addr# -> Int# -> Int# -> Word# -> Word#
+hashRange# addr# o# limit# h#
+  | isTrue# (o# >=# limit#) = h#
+  | otherwise =
+      let !b# = byteAt# addr# o#
+          !h'# = timesWord# (xor# h# b#) 0x100000001b3##
+       in hashRange# addr# (o# +# 1#) limit# h'#
+{-# INLINE hashRange# #-}
+
 -- | Skip a JSON string starting right AFTER the opening '"'.
 -- Returns offset right AFTER the closing '"', or -1# on invalid JSON.
 skipString# :: Addr# -> Int# -> Int# -> Int#
@@ -98,7 +154,14 @@ skipString# addr# = go
                     else
                       if isTrue# (ltWord# b# 32##)
                         then -1#
-                        else go (off# +# 1#) end#
+                        else
+                          if isTrue# (ltWord# b# 0x80##)
+                            then go (off# +# 1#) end#
+                            else
+                              let !next# = skipUtf8Char# addr# off# b# end#
+                               in if isTrue# (next# <# 0#)
+                                    then -1#
+                                    else go next# end#
 
     skipEscape off# end#
       | isTrue# (off# >=# end#) = -1#
@@ -327,8 +390,15 @@ scanSimpleKey# addr# startOff# end# = go startOff# 0xcbf29ce484222325##
                       if isTrue# (ltWord# b# 32##)
                         then (# -1#, 0## #)
                         else
-                          let !h'# = timesWord# (xor# h# b#) 0x100000001b3##
-                           in go (off# +# 1#) h'#
+                          if isTrue# (ltWord# b# 0x80##)
+                            then
+                              let !h'# = timesWord# (xor# h# b#) 0x100000001b3##
+                               in go (off# +# 1#) h'#
+                            else
+                              let !next# = skipUtf8Char# addr# off# b# end#
+                               in if isTrue# (next# <# 0#)
+                                    then (# -1#, 0## #)
+                                    else go next# (hashRange# addr# off# next# h#)
 {-# INLINE scanSimpleKey# #-}
 
 -- | Zero-allocation equality check between raw bytes in Addr# and a ByteString.
