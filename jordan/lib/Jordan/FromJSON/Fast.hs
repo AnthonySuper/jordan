@@ -729,6 +729,32 @@ runSequentialUnionFrom cou startIdx# fpc addr# objOff# end# s0 =
                 (# s', (# (# #) | #) #) -> go (i# +# 1#) numV# s'
                 ok -> ok
 
+runSequentialMaskFromKey ::
+  CompiledObjectUnion FastParser a ->
+  Word# ->
+  ForeignPtrContents ->
+  Addr# ->
+  Int# ->
+  Int# ->
+  State# RealWorld ->
+  (# State# RealWorld, FastRes a #)
+runSequentialMaskFromKey cou mask# fpc addr# keyOff# end# s0 =
+  go mask# s0
+  where
+    go m# s
+      | isTrue# (eqWord# m# 0##) = (# s, (# (# #) | #) #)
+      | otherwise =
+          let !v# = word2Int# (ctz# m#)
+              !m'# = and# m# (minusWord# m# 1##)
+              !co = viCompiled (indexVariantInfo cou v#)
+              !res =
+                if coNumFields co <= wordBitSize
+                  then runSmall co fpc addr# keyOff# end# s
+                  else runLarge co fpc addr# keyOff# end# s
+           in case res of
+                (# s', (# (# #) | #) #) -> go m'# s'
+                ok -> ok
+
 -- | Find the variant's own slot index corresponding to a unified key ID, or -1#.
 findVariantSlotForKid# :: VariantInfo FastParser a -> Int# -> Int#
 findVariantSlotForKid# vi kid# =
@@ -1004,32 +1030,44 @@ trySingleUniqueNoOffsets cou vi co fpc addr# objOff# end# numKeys# kid# valOff# 
                                          in finishUnionEmptyMasked cou restLive# (o2# +# 1#) s3
                               44## ->
                                 let !nextKeyOff# = skipSpace# addr# (o2# +# 1#) end#
+                                    !vBit# = uncheckedShiftL# 1## v#
+                                    !restLive# = and# live# (not# vBit#)
                                  in if isTrue# (v# ==# word2Int# (ctz# live#))
                                       then case runSmallLoopKV co fpc addr# end# actionsArr# readResult nextKeyOff# seenMask# reqMask# s3 of
                                         (# s4, (# (# #) | #) #) ->
-                                          runSequentialUnionFrom cou (v# +# 1#) fpc addr# objOff# end# s4
+                                          runSequentialMaskFromKey cou restLive# fpc addr# nextKeyOff# end# s4
                                         ok -> ok
                                       else
                                         if isTrue# (eqWord# earlierEmpty# 0##)
                                           && isTrue# (eqWord# (and# seenMask# reqMask#) reqMask#)
-                                          then finishUniqueTrailingKeys cou readResult fpc addr# objOff# end# nextKeyOff# s3
+                                          then
+                                            let !earlierLive# = and# live# earlierMask#
+                                                !laterLive# = and# restLive# (not# earlierMask#)
+                                             in finishUniqueTrailingKeys cou co actionsArr# readResult seenMask# reqMask# earlierLive# laterLive# fpc addr# end# nextKeyOff# s3
                                           else enterDeferred cou fpc addr# objOff# end# numKeys# kid# valOff# afterSlotVal# live# s3
                               _ -> (# s3, (# (# #) | #) #)
 
 -- | Finish scanning trailing unknown keys after a unique-key variant already
--- satisfied all its required fields. Falls back to sequential if another known
--- union key appears (e.g. a higher-priority variant's key later in the object).
+-- satisfied all its required fields. When another known union key appears at
+-- @o0#@, earlier live variants are tried starting directly at @o0#@ (since no
+-- prior key belonged to them), and if they all fail, the already-parsed variant
+-- finishes in-place from @o0#@ without re-parsing its earlier value.
 finishUniqueTrailingKeys ::
   CompiledObjectUnion FastParser a ->
+  CompiledObject FastParser a ->
+  SmallArray# (SlotAction FastParser RealWorld) ->
   (State# RealWorld -> (# State# RealWorld, a #)) ->
+  Word# ->
+  Word# ->
+  Word# ->
+  Word# ->
   ForeignPtrContents ->
   Addr# ->
   Int# ->
   Int# ->
-  Int# ->
   State# RealWorld ->
   (# State# RealWorld, FastRes a #)
-finishUniqueTrailingKeys cou readResult fpc addr# objOff# end# o0# s0 =
+finishUniqueTrailingKeys cou co actionsArr# readResult seenMask# reqMask# earlierLive# laterLive# fpc addr# end# o0# s0 =
   if isTrue# (o0# >=# end#) || isTrue# (neWord# (byteAt# addr# o0#) 34##)
     then (# s0, (# (# #) | #) #)
     else
@@ -1050,7 +1088,13 @@ finishUniqueTrailingKeys cou readResult fpc addr# objOff# end# o0# s0 =
   where
     checkTrailingKey afterKeyOff# kid# s =
       if isTrue# (kid# >=# 0#)
-        then runSequentialUnion cou fpc addr# objOff# end# s
+        then case runSequentialMaskFromKey cou earlierLive# fpc addr# o0# end# s of
+          (# s1, (# (# #) | #) #) ->
+            case runSmallLoopKV co fpc addr# end# actionsArr# readResult o0# seenMask# reqMask# s1 of
+              (# s2, (# (# #) | #) #) ->
+                runSequentialMaskFromKey cou laterLive# fpc addr# o0# end# s2
+              ok -> ok
+          ok -> ok
         else
           let !o1# = skipSpace# addr# afterKeyOff# end#
            in if isTrue# (o1# >=# end#) || isTrue# (neWord# (byteAt# addr# o1#) 58##)
@@ -1065,7 +1109,7 @@ finishUniqueTrailingKeys cou readResult fpc addr# objOff# end# o0# s0 =
                            in if isTrue# (o2# >=# end#)
                                 then (# s, (# (# #) | #) #)
                                 else case byteAt# addr# o2# of
-                                  44## -> finishUniqueTrailingKeys cou readResult fpc addr# objOff# end# (skipSpace# addr# (o2# +# 1#) end#) s
+                                  44## -> finishUniqueTrailingKeys cou co actionsArr# readResult seenMask# reqMask# earlierLive# laterLive# fpc addr# end# (skipSpace# addr# (o2# +# 1#) end#) s
                                   125## ->
                                     case readResult s of
                                       (# s1, res #) -> (# s1, (# | (# o2# +# 1#, res #) #) #)

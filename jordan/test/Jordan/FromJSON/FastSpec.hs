@@ -787,6 +787,10 @@ spec = describe "Jordan.FromJSON.Fast" $ do
       let collideB = "{\"DeepWrapB\":{\"DeepEndB\":1},\"DeepEndB\":99}"
       parseFast @DeepChainB collideB `shouldBe` Right (DeepEndB 99)
       parseOrReport @DeepChainB collideB `shouldBe` Right (DeepEndB 99)
+      -- Adversarial deep chain with failing earlier-variant key at every level (must stay O(N), not O(2^N)):
+      let mkAdvB 0 = "{\"DeepEndB\":42}"
+          mkAdvB n = "{\"DeepWrapB\":" <> mkAdvB (n - 1) <> ",\"DeepEndB\":\"bad\"}"
+      parseFast @DeepChainB (mkAdvB depth) `shouldBe` Right (mkValB depth)
 
     it "handles all key permutations identically for tagged unions" $ do
       let kvs = ["\"type\":\"alpha\"", "\"id\":7", "\"name\":\"perm\"", "\"score\":1.5", "\"extra\":[1,true]"]
