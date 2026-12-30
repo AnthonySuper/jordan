@@ -22,6 +22,13 @@ import Test.Hspec (Spec, describe, it, shouldBe)
 writeText :: (ToJSON a) => a -> Text
 writeText = decodeUtf8 . toStrict . toJSONViaBuilder
 
+data TupleTree = TupleTree Int [TupleTree]
+
+instance ToJSON TupleTree where
+  toJSON =
+    serializeTuple $
+      divide (\(TupleTree n cs) -> (n, cs)) serializeItem serializeItem
+
 encodeWith :: JSONBuilder a -> a -> Text
 encodeWith (JSONBuilder f) = decodeUtf8 . toStrict . toLazyByteString . f
 
@@ -104,6 +111,11 @@ spec = describe "Jordan.ToJSON.Builder" $ do
       let ser :: JSONBuilder (Int, (Text, Bool))
           ser = serializeTuple $ divide id serializeItem (divide id serializeItem serializeItem)
       encodeWith ser (1, ("x", True)) `shouldBe` "[1,\"x\",true]"
+
+    it "encodes recursive tuples containing child arrays" $ do
+      writeText (TupleTree 1 []) `shouldBe` "[1,[]]"
+      writeText (TupleTree 1 [TupleTree 2 [], TupleTree 3 [TupleTree 4 []]])
+        `shouldBe` "[1,[[2,[]],[3,[[4,[]]]]]]"
 
   describe "dictionary builder" $ do
     it "encodes empty, single, and multi-entry maps" $ do

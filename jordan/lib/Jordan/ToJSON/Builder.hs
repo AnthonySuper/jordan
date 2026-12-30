@@ -49,7 +49,7 @@ data JSONObjectBuilder a
 -- | Tuple serializer where every item is statically present.
 data JSONTupleBuilder a
   = TupleEmpty
-  | TupleNonEmpty !(a -> Builder)
+  | TupleNonEmpty (a -> Builder)
 
 -- Lifted from aeson (thanks to them!)
 ascii2 :: (Char, Char) -> BP.BoundedPrim a
@@ -240,13 +240,13 @@ instance JSONSerializer JSONBuilder where
     False -> BE.byteStringCopy bsFalse
   {-# INLINE serializeBool #-}
 
-  serializeArray =
-    let !(JSONBuilder enc) = toJSON
-        go [] = B.char7 ']'
-        go (y : ys) = B.char7 ',' <> enc y <> go ys
-     in JSONBuilder $ \case
-          [] -> BE.byteStringCopy bsEmptyArr
-          (x : xs) -> B.char7 '[' <> enc x <> go xs
+  serializeArray = JSONBuilder $ \case
+    [] -> BE.byteStringCopy bsEmptyArr
+    (x : xs) ->
+      let !(JSONBuilder enc) = toJSON
+          go [] = B.char7 ']'
+          go (y : ys) = B.char7 ',' <> enc y <> go ys
+       in B.char7 '[' <> enc x <> go xs
   {-# INLINE serializeArray #-}
 
 -- | Serialize a Haskell datatype to a 'Builder'.
