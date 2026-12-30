@@ -138,7 +138,7 @@ fmapParser f (Parser# cb) = Parser# $ \env input s ->
   case cb env input s of
     (# s', a #) ->
       (#
-        s,
+        s',
         case a of
           NoParseResult -> NoParseResult
           JustParseResult is (AccumER !r) -> JustParseResult is (AccumER (f r))
@@ -433,7 +433,6 @@ skipWhitespaceCB env (InputState# input) s =
       | otherwise =
         let (# s', word #) = readWord8OffAddr# (addr env) inputOffset s
          in case W8# word of
-              40 -> go (inputOffset +# 1#) s'
               0x20 -> go (inputOffset +# 1#) s'
               0x0A -> go (inputOffset +# 1#) s'
               0x0D -> go (inputOffset +# 1#) s'

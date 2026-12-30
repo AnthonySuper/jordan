@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE FlexibleContexts #-}
@@ -19,7 +20,11 @@ import Data.Function (on)
 import Data.Functor (void)
 import Data.Functor.Contravariant (Contravariant (contramap))
 import Data.Functor.Contravariant.Divisible (Divisible (..))
+#if MIN_VERSION_openapi3(3,2,5)
+import qualified Data.HashMap.Strict.InsOrd.Compat as InsOrd
+#else
 import qualified Data.HashMap.Strict.InsOrd as InsOrd
+#endif
 import Data.Maybe (fromMaybe)
 import Data.OpenApi.Declare
 import Data.OpenApi.Internal

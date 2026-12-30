@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE OverloadedLabels #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TypeApplications #-}
@@ -6,7 +7,11 @@ module Main where
 
 import Data.Aeson (encode)
 import qualified Data.ByteString.Lazy as BS
+#if MIN_VERSION_openapi3(3,2,5)
+import qualified Data.HashMap.Strict.InsOrd.Compat as I
+#else
 import qualified Data.HashMap.Strict.InsOrd as I
+#endif
 import Data.OpenApi
 import Data.OpenApi.Declare (Declare, evalDeclare, execDeclare)
 import Data.OpenApi.Internal

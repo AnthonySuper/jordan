@@ -12,6 +12,10 @@ module Jordan
 
     -- ** Concretely
 
+    -- *** Fast Direct Parser
+    parseFast,
+    parseFastWith,
+
     -- *** Via Attoparsec
     -- $viaAP
     parseViaAttoparsec,
@@ -62,6 +66,7 @@ import Data.Functor.Contravariant
 import Data.Functor.Contravariant.Divisible
 import Jordan.FromJSON.Attoparsec
 import Jordan.FromJSON.Class
+import Jordan.FromJSON.Fast
 import Jordan.FromJSON.UnboxedReporting
 import Jordan.Generic.Options
 import Jordan.ToJSON.Builder (toJSONAsBuilder, toJSONViaBuilder)

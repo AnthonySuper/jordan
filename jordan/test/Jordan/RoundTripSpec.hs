@@ -18,7 +18,7 @@ import qualified Data.Text as Text
 import Data.Text.Encoding (decodeUtf8, encodeUtf8)
 import Data.Typeable (Proxy (..), Typeable)
 import GHC.Generics
-import Jordan (parseViaAttoparsec, toJSONViaBuilder)
+import Jordan (parseFast, parseViaAttoparsec, toJSONViaBuilder)
 import Jordan.FromJSON.Class (FromJSON (..), GFromJSON (..), JSONParser (..))
 import Jordan.FromJSON.UnboxedReporting (parseOrReport)
 import Jordan.Generic.Options
@@ -244,6 +244,8 @@ roundtrips' p = do
   describe "when serializing via a builder" $ do
     prop "roundtrips back via attoparsec" $
       roundtripProperty p (parseViaAttoparsec . toStrict) show
+    prop "roundtrips back via fast parser" $
+      roundtripProperty p (parseFast . toStrict) show
     prop "roundstrips back via unboxed reporting" $
       roundtripProperty p (parseOrReport . toStrict) show
 
