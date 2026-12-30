@@ -125,7 +125,9 @@ instance Alternative QueryParser where
   lhs <|> rhs = QueryParser $ \bs q ->
     let lhsR = runQueryParser lhs bs q
         rhsR = runQueryParser rhs bs q
-     in rhsR `par` lhsR `pseq` lhsR <|> rhsR
+     in rhsR `par` lhsR `pseq` case lhsR of
+          Right _ -> lhsR
+          Left _ -> rhsR
 
 peekTransformedKeyHead :: QueryParser QueryKey
 peekTransformedKeyHead = QueryParser $ \transform q ->

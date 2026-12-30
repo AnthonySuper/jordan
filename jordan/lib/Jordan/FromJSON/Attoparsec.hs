@@ -1,18 +1,21 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DeriveFunctor #-}
 {-# LANGUAGE DerivingVia #-}
+{-# LANGUAGE GADTs #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE RoleAnnotations #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TypeApplications #-}
+{-# LANGUAGE UnboxedTuples #-}
 
 -- | Implementation of FromJSON parsers via Attoparsec.
 --
 -- This module does not construct intermediate data structures like maps or key-value lists,
--- and instead uses permutation parsers in order to parse your data structure directly.
--- This means that it is pretty fast!
--- However, you also get basically *zero* error reporting, which is generally not what you want.
+-- and uses a compiled flat key-dispatch table to parse your data structure directly while
+-- skipping unknown keys without decoding their values.
 module Jordan.FromJSON.Attoparsec
   ( attoparsecParserFor,
     parseViaAttoparsecWith,
@@ -22,31 +25,23 @@ module Jordan.FromJSON.Attoparsec
 where
 
 import Control.Applicative (Alternative (..))
-import Control.Monad (void, when)
+import Control.Monad (void)
 import Data.Attoparsec.ByteString ((<?>))
-import qualified Data.Attoparsec.ByteString as A
 import qualified Data.Attoparsec.ByteString as AP
-import qualified Data.Attoparsec.ByteString.Char8 as CH
-import qualified Data.Attoparsec.Combinator as AC
+import Data.Bits (shiftL, (.&.), (.|.))
 import Data.ByteString (ByteString)
-import qualified Data.ByteString as B
-import qualified Data.ByteString.Unsafe as B
-import Data.Char (chr, digitToInt, isControl, isHexDigit, ord)
-import Data.Functor (void, ($>))
+import Data.Functor (($>))
 import Data.Monoid (Alt (..))
-import Data.Scientific (Scientific)
 import qualified Data.Scientific as Sci
-import qualified Data.Scientific as Scientific
 import qualified Data.Text as Text
-import Data.Text.Encoding (decodeUtf8, encodeUtf8)
-import Debug.Trace
+import Data.Text.Encoding (encodeUtf8)
+import GHC.Exts
 import Jordan.FromJSON.Class
 import Jordan.FromJSON.Internal.Attoparsec
-import Jordan.FromJSON.Internal.Permutation
-import Numeric (showHex)
+import Jordan.FromJSON.Internal.ObjectTable
 
 newtype ObjectParser a = ObjectParser
-  {runObjectParser :: Permutation AP.Parser a}
+  {runObjectParser :: ObjectPlan AttoparsecParser a}
   deriving (Functor, Applicative)
 
 type role ArrayParser representational
@@ -75,15 +70,11 @@ runArrayParser (ParseWithEffect eff) = eff
 
 instance JSONObjectParser ObjectParser where
   parseFieldWith label parser =
-    ObjectParser $
-      asPermutation $
-        parseObjectField
-          label
-          (runAttoparsecParser parser)
+    ObjectParser (planField label parser)
   {-# INLINE parseFieldWith #-}
-  parseFieldWithDefault f = \(AttoparsecParser parseField) def ->
-    ObjectParser $
-      asPermutationWithDefault (parseObjectField f (parseField <?> ("field " <> show f))) def
+  parseFieldWithDefault f parser def =
+    ObjectParser (planFieldDefault f parser def)
+  {-# INLINE parseFieldWithDefault #-}
 
 newtype AttoparsecParser a = AttoparsecParser
   {runAttoparsecParser :: AP.Parser a}
@@ -93,13 +84,89 @@ newtype AttoparsecParser a = AttoparsecParser
 instance JSONTupleParser ArrayParser where
   consumeItemWith = \parser -> ParseWithEffect $ runAttoparsecParser parser
 
+-- | Parse a raw key's UTF-8 bytes without decoding to Text when no escape is present.
+parseRawKeyBS :: AP.Parser ByteString
+parseRawKeyBS = do
+  quotation
+  chunk <- AP.takeWhile (\c -> c /= 92 && c /= 34)
+  m <- AP.peekWord8
+  case m of
+    Just 34 -> AP.anyWord8 $> chunk
+    Just 92 -> do
+      AP.anyWord8
+      esc <- parseEscape
+      rest <- innerText
+      pure (chunk <> encodeUtf8 (esc <> rest))
+    _ -> fail "unterminated key string"
+{-# INLINE parseRawKeyBS #-}
+
+-- | Run a compiled object table on top of Attoparsec without backtracking.
+runCompiledObjectAtto :: forall a. CompiledObject AttoparsecParser a -> AP.Parser a
+runCompiledObjectAtto !co = label "Object" $ do
+  startObject
+  mEnd <- AP.peekWord8
+  case mEnd of
+    Just 125 -> do
+      void AP.anyWord8
+      skipSpace
+      if null (coRequiredSlots co)
+        then pure (evalPartial (coPartial co))
+        else fail "missing required object fields"
+    _ -> loopKV (coPartial co) (0 :: Word) []
+  where
+    !reqMask = coRequiredMask co
+    !isSmall = coNumFields co <= 64
+
+    fillPartialTree :: Int -> PartialTree AttoparsecParser b -> AP.Parser (PartialTree AttoparsecParser b)
+    fillPartialTree !target (PTLeaf s cur p)
+      | s == target = do
+          val <- lexeme (runAttoparsecParser p)
+          pure (PTLeaf s (Just val) p)
+      | otherwise = pure (PTLeaf s cur p)
+    fillPartialTree !target (PTPair mid l r)
+      | target < mid = (\l' -> PTPair mid l' r) <$> fillPartialTree target l
+      | otherwise = PTPair mid l <$> fillPartialTree target r
+    fillPartialTree _ PTUnit = pure PTUnit
+
+    fillPartial :: Int -> PartialObj AttoparsecParser a -> AP.Parser (PartialObj AttoparsecParser a)
+    fillPartial !target (PartialObj f t) = PartialObj f <$> fillPartialTree target t
+
+    loopKV :: PartialObj AttoparsecParser a -> Word -> [Int] -> AP.Parser a
+    loopKV !po !seen !seenList = do
+      keyBS <- lexeme parseRawKeyBS
+      labelSep
+      let !slot# = lookupFieldBS# co keyBS
+          !slot = I# slot#
+      (po', seen', seenList') <-
+        if slot < 0
+          then anyDatum $> (po, seen, seenList)
+          else do
+            po'' <- fillPartial slot po
+            let !seen'' = if isSmall then seen .|. (1 `shiftL` slot) else seen
+                !seenList'' = if isSmall then seenList else slot : seenList
+            pure (po'', seen'', seenList'')
+      next <- AP.peekWord8
+      case next of
+        Just 44 -> do
+          void AP.anyWord8
+          skipSpace
+          loopKV po' seen' seenList'
+        Just 125 -> do
+          void AP.anyWord8
+          skipSpace
+          let !ok =
+                if isSmall
+                  then (seen' .&. reqMask) == reqMask
+                  else all (`elem` seenList') (coRequiredSlots co)
+          if ok
+            then pure (evalPartial po')
+            else fail "missing required object fields"
+        _ -> fail "expected ',' or '}' in object"
+
 instance JSONParser AttoparsecParser where
-  parseObject = \parser -> AttoparsecParser $
-    label "Object" $ do
-      startObject
-      r <- wrapEffect (parseAnyField <?> "ignored field in the middle of an object") comma $ runObjectParser parser
-      objectEndWithJunk
-      pure r
+  parseObject = \parser ->
+    let !co = compileObjectPlan (runObjectParser parser)
+     in AttoparsecParser (runCompiledObjectAtto co)
   {-# INLINE parseObject #-}
   parseDictionary parse = AttoparsecParser $
     inObjectBraces $ do
@@ -110,6 +177,12 @@ instance JSONParser AttoparsecParser where
   {-# INLINE parseText #-}
   parseNumber = AttoparsecParser number
   {-# INLINE parseNumber #-}
+  parseDouble = AttoparsecParser (Sci.toRealFloat <$> number)
+  {-# INLINE parseDouble #-}
+  parseFloat = AttoparsecParser (Sci.toRealFloat <$> number)
+  {-# INLINE parseFloat #-}
+  parseInt = AttoparsecParser (fromInteger . round <$> number)
+  {-# INLINE parseInt #-}
   validateJSON v = AttoparsecParser $ do
     r <- runAttoparsecParser v
     case r of

@@ -28,12 +28,9 @@ goodBasic :: BasicStruct
 goodBasic = BasicStruct ()
 
 instance FromJSON BasicStruct where
-  fromJSON = (BasicStruct <$> fromNull) <> fromObject
-    where
-      fromObject =
-        parseObject $
-          BasicStruct <$> parseField "bar"
-      fromNull = parseNull
+  fromJSON =
+    (BasicStruct <$> parseNull)
+      <> parseObject (BasicStruct <$> parseField "bar")
 
 instance ToJSON BasicStruct where
   toJSON = serializeObject $ serializeFieldWith "bar" serializeNull
@@ -125,10 +122,9 @@ data Coord = Coord {x :: !Double, y :: !Double}
   deriving (Show, Eq, Ord, Generic)
 
 instance FromJSON Coord where
-  fromJSON = fromObject <> fromArray
-    where
-      fromObject = parseObject $ Coord <$> parseField "x" <*> parseField "y"
-      fromArray = parseTuple $ Coord <$> consumeItem <*> consumeItem
+  fromJSON =
+    parseObject (Coord <$> parseField "x" <*> parseField "y")
+      <> parseTuple (Coord <$> consumeItem <*> consumeItem)
 
 coordBasic = pack [r|{ "x": 10, "y": 10 } |]
 
@@ -144,12 +140,12 @@ data HomogenousCoord = HomogenousCoord {hx :: !Double, hy :: !Double, hz :: !Dou
   deriving (Show, Read, Eq, Ord, Generic)
 
 instance FromJSON HomogenousCoord where
-  fromJSON = fromObject <> fromObjectZero <> fromArray <> fromArrayZero
+  fromJSON =
+    parseObject (mk <$> parseField "x" <*> parseField "y" <*> parseField "z")
+      <> parseObject (mk <$> parseField "x" <*> parseField "y" <*> pure 1.0)
+      <> parseTuple (mk <$> consumeItem <*> consumeItem <*> consumeItem)
+      <> parseTuple (mk <$> consumeItem <*> consumeItem <*> pure 1.0)
     where
-      fromObject = parseObject $ mk <$> parseField "x" <*> parseField "y" <*> parseField "z"
-      fromObjectZero = parseObject $ mk <$> parseField "x" <*> parseField "y" <*> pure 1.0
-      fromArray = parseTuple $ mk <$> consumeItem <*> consumeItem <*> consumeItem
-      fromArrayZero = parseTuple $ mk <$> consumeItem <*> consumeItem <*> pure 1.0
       mk = HomogenousCoord
 
 data WeirdFeedback

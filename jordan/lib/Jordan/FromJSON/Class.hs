@@ -166,6 +166,15 @@ class (Functor f, forall a. Semigroup (f a), Representational f) => JSONParser f
   parseInteger ::
     f Integer
   parseInteger = round <$> parseNumber
+  parseInt ::
+    f Int
+  parseInt = fromInteger <$> parseInteger
+  parseDouble ::
+    f Double
+  parseDouble = addFormat "double" $ realToFrac <$> parseNumber
+  parseFloat ::
+    f Float
+  parseFloat = addFormat "float" $ realToFrac <$> parseNumber
   parseNull ::
     f ()
   parseBool ::
@@ -249,13 +258,16 @@ instance FromJSON T.Text where
   fromJSON = parseText
 
 instance FromJSON Int where
-  fromJSON = fromInteger <$> parseInteger
+  fromJSON = parseInt
+  {-# INLINE fromJSON #-}
 
 instance FromJSON Float where
-  fromJSON = addFormat "float" $ realToFrac <$> parseNumber
+  fromJSON = parseFloat
+  {-# INLINE fromJSON #-}
 
 instance FromJSON Double where
-  fromJSON = addFormat "double" $ realToFrac <$> parseNumber
+  fromJSON = parseDouble
+  {-# INLINE fromJSON #-}
 
 instance FromJSON I.Int32 where
   fromJSON = addFormat "int32" $ fromInteger <$> parseInteger
@@ -419,7 +431,7 @@ instance {-# OVERLAPPABLE #-} (GFromJSON (C1 t f), Constructor t) => GFromJSON (
         TagInField -> field
       tagged =
         parseObject $
-          parseFieldWith "tag" (parseTextConstant name)
+          parseFieldWith @_ @() "tag" (parseTextConstant name)
             *> parseFieldWith "val" (gFromJSON opts)
       field =
         parseObject $

@@ -3,6 +3,7 @@
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE NoMonomorphismRestriction #-}
 
 module Jordan.Benchmark.GeoJSON where
@@ -79,7 +80,7 @@ instance J.FromJSON Polygon where
   fromJSON =
     J.nameParser "GeoJSON.Polygon.Input" $
       J.parseObject
-        ( J.parseFieldWith "type" (J.parseTextConstant "Polygon")
+        ( J.parseFieldWith @_ @() "type" (J.parseTextConstant "Polygon")
             *> J.parseFieldWith "coordinates" (Polygon <$> J.fromJSON)
         )
   {-# INLINE fromJSON #-}
@@ -99,7 +100,7 @@ newtype MultiPolygon = MultiPolygon {polygons :: [Polygon]}
 instance J.FromJSON MultiPolygon where
   fromJSON =
     J.parseObject $
-      J.parseFieldWith "type" (J.parseTextConstant "MultiPolygon")
+      J.parseFieldWith @_ @() "type" (J.parseTextConstant "MultiPolygon")
         *> J.parseFieldWith "coordinates" (MultiPolygon . map Polygon <$> J.fromJSON)
 
 instance A.FromJSON MultiPolygon where
@@ -143,7 +144,7 @@ instance J.FromJSON Feature where
   fromJSON =
     J.nameParser "GeoJSON.Feature.Input" $
       J.parseObject $
-        J.parseFieldWith "type" (J.parseTextConstant "Feature")
+        J.parseFieldWith @_ @() "type" (J.parseTextConstant "Feature")
           *> (Feature <$> J.parseField "geometry")
   {-# INLINE fromJSON #-}
 
@@ -163,7 +164,7 @@ instance J.FromJSON FeatureCollection where
   fromJSON =
     J.nameParser "GeoJSON.FeatureCollection.Input" $
       J.parseObject $
-        J.parseFieldWith "type" (J.parseTextConstant "FeatureCollection")
+        J.parseFieldWith @_ @() "type" (J.parseTextConstant "FeatureCollection")
           *> (FeatureCollection <$> J.parseField "features")
   {-# INLINE fromJSON #-}
 

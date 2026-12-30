@@ -104,11 +104,9 @@ junkInnerText =
     case l of
       Nothing -> fail "string without end"
       Just 34 -> AP.anyWord8 $> ()
-      Just 93 -> do
+      Just 92 -> do
         AP.anyWord8
         parseEscape
-        -- Yes we could save a miniscule amount of time by replacing this with an "ignoring" version.
-        -- However, laziness means that we probably don't save *that* much.
         junkInnerText
       Just _ -> fail "Impossible: Skipped until we parsed a '\\' or a '\"', yet next char was neither"
 {-# INLINE junkInnerText #-}
@@ -252,8 +250,8 @@ anyDatum =
         Just 53 -> parseJunkNumber
         Just 54 -> parseJunkNumber
         Just 55 -> parseJunkNumber
+        Just 56 -> parseJunkNumber
         Just 57 -> parseJunkNumber
-        Just 59 -> parseJunkNumber
         Just 91 -> anyArray
         Just _ -> fail "not a valid starter of any JSON value"
         Nothing -> fail "empty input"
