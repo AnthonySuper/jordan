@@ -747,6 +747,22 @@ spec = describe "Jordan.FromJSON.Fast" $ do
         )
         [0 :: Int, 31, 63, 64, 69]
 
+    it "does not return defaults for a rejected variant whose unique optional field failed" $ do
+      let p :: forall p. JSONParser p => p (Either Int Int)
+          p =
+            parseObject (Left <$> parseFieldWithDefault "opt" fromJSON 0)
+              <> parseObject (Right <$> parseField "other")
+          bs = "{\"opt\":\"not_an_int\"}"
+      parseFastWith @(Either Int Int) p bs `shouldSatisfy` isLeft
+      parseOrReportWith @(Either Int Int) p bs `shouldSatisfy` isLeft
+      -- When a second default variant follows, the second variant (not the rejected first) wins:
+      let p2 :: forall p. JSONParser p => p (Either Int Int)
+          p2 =
+            parseObject (Left <$> parseFieldWithDefault "opt" fromJSON 0)
+              <> parseObject (Right <$> parseFieldWithDefault "other" fromJSON 99)
+      parseFastWith @(Either Int Int) p2 bs `shouldBe` Right (Right 99)
+      parseOrReportWith @(Either Int Int) p2 bs `shouldBe` Right (Right 99)
+
     it "handles recursive tuple parsers without hanging" $ do
       let bs = "[[1,2],[3,[4,5]]]"
           expected = Right (PPair (PPair (PLeaf 1) (PLeaf 2)) (PPair (PLeaf 3) (PPair (PLeaf 4) (PLeaf 5))))

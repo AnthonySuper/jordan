@@ -772,6 +772,23 @@ runCompiledObjectUnion# !cou = \fpc addr# objOff# end# s0 ->
                   let !(W# allMask#) = couAllMask cou
                    in loopNoOffsets cou fpc addr# objOff# end# o0# allMask# s0
 
+finishUnionEmptyMasked ::
+  CompiledObjectUnion FastParser a ->
+  Word# ->
+  Int# ->
+  State# RealWorld ->
+  (# State# RealWorld, FastRes a #)
+finishUnionEmptyMasked cou live# endObjOff# s0 =
+  let !(W# emptyReq#) = couEmptyReqMask cou
+      !emptyLive# = and# live# emptyReq#
+   in if isTrue# (eqWord# emptyLive# 0##)
+        then (# s0, (# (# #) | #) #)
+        else
+          let !v# = word2Int# (ctz# emptyLive#)
+              !co = viCompiled (indexVariantInfo cou v#)
+           in (# s0, (# | (# endObjOff#, evalPartial (coPartial co) #) #) #)
+{-# INLINE finishUnionEmptyMasked #-}
+
 finishUnionEmpty ::
   CompiledObjectUnion FastParser a ->
   Int# ->
@@ -894,7 +911,7 @@ afterValNoOffsets cou fpc addr# objOff# end# afterValOff# live# s =
         then (# s, (# (# #) | #) #)
         else case byteAt# addr# o2# of
           44## -> loopNoOffsets cou fpc addr# objOff# end# (skipSpace# addr# (o2# +# 1#) end#) live# s
-          125## -> finishUnionEmpty cou (o2# +# 1#) s
+          125## -> finishUnionEmptyMasked cou live# (o2# +# 1#) s
           _ -> (# s, (# (# #) | #) #)
 
 -- | Transition directly from the first constant-matched key into runSmall
@@ -979,7 +996,12 @@ trySingleUniqueNoOffsets cou vi co fpc addr# objOff# end# numKeys# kid# valOff# 
                                   && isTrue# (eqWord# (and# seenMask# reqMask#) reqMask#)
                                   then case readResult s3 of
                                     (# s4, res #) -> (# s4, (# | (# o2# +# 1#, res #) #) #)
-                                  else runSequentialUnion cou fpc addr# objOff# end# s3
+                                  else
+                                    if isTrue# (neWord# earlierEmpty# 0##)
+                                      then finishUnionEmptyMasked cou earlierEmpty# (o2# +# 1#) s3
+                                      else
+                                        let !restLive# = and# live# (not# (uncheckedShiftL# 1## v#))
+                                         in finishUnionEmptyMasked cou restLive# (o2# +# 1#) s3
                               44## ->
                                 let !nextKeyOff# = skipSpace# addr# (o2# +# 1#) end#
                                  in if isTrue# (v# ==# word2Int# (ctz# live#))
