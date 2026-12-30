@@ -33,7 +33,6 @@ import Data.OpenApi.Optics
 import Data.Proxy (Proxy (..))
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeUtf8, encodeUtf8)
-import Debug.Trace (trace, traceM, traceShowId)
 import GHC.Generics
 import GHC.Stack (HasCallStack)
 import Jordan.FromJSON.Class
@@ -310,6 +309,10 @@ instance JSONSerializer JSONSchema where
   serializeText = parseText
   serializeBool = parseBool
   serializeNumber = parseNumber
+  serializeInt = onlyUnnamed $ (#_schemaType ?~ OpenApiInteger) mempty
+  serializeInteger = onlyUnnamed $ (#_schemaType ?~ OpenApiInteger) mempty
+  serializeFloat = onlyUnnamed $ (#_schemaType ?~ OpenApiNumber) . (#_schemaFormat ?~ T.pack "float") $ mempty
+  serializeDouble = onlyUnnamed $ (#_schemaType ?~ OpenApiNumber) . (#_schemaFormat ?~ T.pack "double") $ mempty
   serializeDictionary ser = JSONSchema $ do
     r <- getRefDef (getJSONSchema ser)
     pure $

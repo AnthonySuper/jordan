@@ -48,8 +48,9 @@ instance forall a rest context. (HasServer rest context, FromJSON a) => HasServe
     route (Proxy :: Proxy rest) context $ addBodyCheck subserver checkContent checkBody
     where
       checkContent = withRequest $ \request -> do
-        let contentType = fromMaybe "application/octect-stream" $ lookup hContentType $ requestHeaders request
-        case matchContent (toList $ contentTypes (Proxy :: Proxy JordanJSON)) contentType of
+        let contentType = fromMaybe "application/octet-stream" $ lookup hContentType $ requestHeaders request
+            accepted = toList (contentTypes (Proxy :: Proxy JordanJSON)) <> toList (contentTypes (Proxy :: Proxy PlainJordanJSON))
+        case matchContent accepted contentType of
           Nothing -> delayedFail err415
           Just _ -> pure (parseOrReport @a)
       checkBody parser = withRequest $ \request -> do
@@ -61,7 +62,7 @@ instance forall a rest context. (HasServer rest context, FromJSON a) => HasServe
                 { errHTTPCode = 400,
                   errReasonPhrase = "Bad Request",
                   errBody = toJSONViaBuilder je,
-                  errHeaders = [("Content-Type", "application/json+haskell-servant-body-error")]
+                  errHeaders = [("Content-Type", "application/vnd.jordan.body-error+json")]
                 }
           Right a -> pure a
 
@@ -91,7 +92,7 @@ instance
         delayedFailFatal $
           err400
             { errBody = toJSONViaBuilder s,
-              errHeaders = [("Content-Type", "application/json+haskell-jordan-query-error")]
+              errHeaders = [("Content-Type", "application/vnd.jordan.query-error+json")]
             }
       paramsCheck req =
         let parsed = parseQ req
