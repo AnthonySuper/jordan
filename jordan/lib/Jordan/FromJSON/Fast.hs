@@ -456,7 +456,7 @@ runCompiledObjectFast# !co = \fpc addr# off# end# s0 ->
               if isTrue# (eqWord# (byteAt# addr# o0#) 125##)
                 then finishEmpty co (o0# +# 1#) s0
                 else
-                  if coNumFields co <= 64
+                  if coNumFields co <= wordBitSize
                     then runSmall co fpc addr# o0# end# s0
                     else runLarge co fpc addr# o0# end# s0
 {-# INLINE runCompiledObjectFast# #-}
@@ -674,7 +674,7 @@ buildUnionRun :: [CompiledObject FastParser a] -> FastRun a
 buildUnionRun [] = \_ _ _ _ s -> (# s, (# (# #) | #) #)
 buildUnionRun [co] = runCompiledObjectFast# co
 buildUnionRun objs =
-  let chunks = splitChunks 64 objs
+  let chunks = splitChunks wordBitSize objs
    in foldr1 seqAlt (map buildChunkRun chunks)
   where
     splitChunks _ [] = []
@@ -688,6 +688,10 @@ buildUnionRun objs =
        in if couHasDupOwnFields cou
             then foldr1 seqAlt (map runCompiledObjectFast# chunk)
             else runCompiledObjectUnion# cou
+
+fitsInWordMask# :: Int# -> Bool
+fitsInWordMask# n# = case wordBitSize of I# w# -> isTrue# (n# <=# w#)
+{-# INLINE fitsInWordMask# #-}
 
 isSingleBit# :: Word# -> Bool
 isSingleBit# w# = isTrue# (neWord# w# 0##) && isTrue# (eqWord# (and# w# (minusWord# w# 1##)) 0##)
@@ -837,7 +841,7 @@ afterKeyNoOffsets cou fpc addr# objOff# end# afterKeyOff# kid# live# s =
                                   let !v# = word2Int# (ctz# live'#)
                                       !vi = indexVariantInfo cou v#
                                       !co = viCompiled vi
-                                   in if coNumFields co <= 64
+                                   in if coNumFields co <= wordBitSize
                                         then transitionSingleNoOffsets vi co fpc addr# end# kid# valOff# afterVal# s
                                         else enterDeferred cou fpc addr# objOff# end# numKeys# kid# valOff# afterVal# live'# s
                               | otherwise ->
@@ -918,7 +922,7 @@ enterDeferred cou fpc addr# objOff# end# numKeys# kid# valOff# afterVal# live# s
       case writeIntArray# offsetsArr# kid# valOff# s1 of
         s2 ->
           let !seenKeys# =
-                if isTrue# (numKeys# <=# 64#)
+                if fitsInWordMask# numKeys#
                   then uncheckedShiftL# 1## kid#
                   else 0##
            in afterValDeferred cou fpc addr# objOff# end# numKeys# offsetsArr# afterVal# live# seenKeys# s2
@@ -1031,7 +1035,7 @@ afterKeyDeferred cou fpc addr# objOff# end# numKeys# offsetsArr# afterKeyOff# ki
                         case writeIntArray# offsetsArr# kid# valOff# s1 of
                           s2 ->
                             let !seenKeys'# =
-                                  if isTrue# (numKeys# <=# 64#)
+                                  if fitsInWordMask# numKeys#
                                     then or# seenKeys# (uncheckedShiftL# 1## kid#)
                                     else 0##
                                 !ukm = indexUnionKey cou kid#
@@ -1076,7 +1080,7 @@ afterValCheckTransition cou fpc addr# objOff# end# numKeys# offsetsArr# afterVal
             let !v# = word2Int# (ctz# live#)
                 !vi = indexVariantInfo cou v#
                 !co = viCompiled vi
-             in if coNumFields co <= 64
+             in if coNumFields co <= wordBitSize
                   then case replayIntoSmall vi co fpc addr# end# offsetsArr# s of
                     (# s1, (# (# #) | #) #) -> (# s1, (# (# #) | #) #)
                     (# s1, (# | (# actionsArr#, readResult, seen# #) #) #) ->
@@ -1172,7 +1176,7 @@ finishDeferred cou fpc addr# end# numKeys# offsetsArr# live0# seenKeys# endObjOf
           let !v# = word2Int# (ctz# live#)
               !nextLive# = and# live# (minusWord# live# 1##)
               !vi = indexVariantInfo cou v#
-           in if isTrue# (numKeys# <=# 64#)
+           in if fitsInWordMask# numKeys#
                 then
                   let !(W# reqMask#) = viReqKeysMask vi
                    in if isTrue# (eqWord# (and# seenKeys# reqMask#) reqMask#)

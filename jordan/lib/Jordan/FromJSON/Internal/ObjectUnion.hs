@@ -18,6 +18,7 @@ module Jordan.FromJSON.Internal.ObjectUnion
     VariantInfo (..),
     CompiledObjectUnion (..),
     compileObjectUnion,
+    wordBitSize,
     lookupUnionKeyAddr#,
     lookupUnionKeyBS#,
     lookupConstAddr#,
@@ -28,7 +29,7 @@ module Jordan.FromJSON.Internal.ObjectUnion
   )
 where
 
-import Data.Bits (complement, shiftL, (.&.), (.|.))
+import Data.Bits (complement, finiteBitSize, shiftL, (.&.), (.|.))
 import qualified Data.ByteString as BS
 import qualified Data.IntMap.Strict as IM
 import qualified Data.Map.Strict as Map
@@ -91,7 +92,12 @@ data CompiledObjectUnion p a = CompiledObjectUnion
 
 type role CompiledObjectUnion nominal representational
 
--- | Compile 2..64 object parser alternatives into a single-pass union matcher.
+-- | Native 'Word' bit width (64 on 64-bit, 32 on 32-bit).
+wordBitSize :: Int
+wordBitSize = finiteBitSize (0 :: Word)
+{-# INLINE wordBitSize #-}
+
+-- | Compile 2..wordBitSize object parser alternatives into a single-pass union matcher.
 compileObjectUnion ::
   forall p a.
   (forall b. p b -> Maybe TextConstInfo) ->
@@ -99,7 +105,7 @@ compileObjectUnion ::
   CompiledObjectUnion p a
 compileObjectUnion extractConst variants =
   let !numV = length variants
-      !allMask = if numV >= 64 then complement 0 else (1 `shiftL` numV) - 1
+      !allMask = if numV >= wordBitSize then complement 0 else (1 `shiftL` numV) - 1
       !indexedVariants = zip [0 :: Int ..] variants
       -- Collect all distinct field names in order of first appearance.
       (!keyToId, !revKeys, !hasDupOwn) = foldl' collectVariant (Map.empty, [], False) variants
@@ -199,7 +205,7 @@ compileObjectUnion extractConst variants =
             ]
           !reqMask =
             foldl'
-              (\m kid -> if kid >= 0 && kid < 64 then m .|. (1 `shiftL` kid) else m)
+              (\m kid -> if kid >= 0 && kid < wordBitSize then m .|. (1 `shiftL` kid) else m)
               0
               reqKids
        in VariantInfo
