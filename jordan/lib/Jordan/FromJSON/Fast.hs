@@ -155,18 +155,19 @@ instance JSONParser FastParser where
   {-# INLINE parseObject #-}
 
   parseDictionary = \valParser ->
-    let !(FastParser vp) = valParser
-     in FastParser $ \fpc addr# off# end# s0 ->
-          if isTrue# (off# >=# end#) || isTrue# (neWord# (byteAt# addr# off#) 123##)
-            then (# s0, -1#, unsafeCoerce# () #)
-            else
-              let !o0# = skipSpace# addr# (off# +# 1#) end#
-               in if isTrue# (o0# >=# end#)
-                    then (# s0, -1#, unsafeCoerce# () #)
+    FastParser $ \fpc addr# off# end# s0 ->
+      if isTrue# (off# >=# end#) || isTrue# (neWord# (byteAt# addr# off#) 123##)
+        then (# s0, -1#, unsafeCoerce# () #)
+        else
+          let !o0# = skipSpace# addr# (off# +# 1#) end#
+           in if isTrue# (o0# >=# end#)
+                then (# s0, -1#, unsafeCoerce# () #)
+                else
+                  if isTrue# (eqWord# (byteAt# addr# o0#) 125##)
+                    then (# s0, o0# +# 1#, [] #)
                     else
-                      if isTrue# (eqWord# (byteAt# addr# o0#) 125##)
-                        then (# s0, o0# +# 1#, [] #)
-                        else loopDict fpc addr# end# vp o0# [] s0
+                      let FastParser vp = valParser
+                       in loopDict fpc addr# end# vp o0# [] s0
     where
       loopDict fpc addr# end# vp o# acc (s :: State# RealWorld)
         | isTrue# (o# >=# end#) || isTrue# (neWord# (byteAt# addr# o#) 34##) =
@@ -239,18 +240,19 @@ instance JSONParser FastParser where
   {-# INLINE parseTuple #-}
 
   parseArrayWith = \elemParser ->
-    let !(FastParser ep) = elemParser
-     in FastParser $ \fpc addr# off# end# s0 ->
-          if isTrue# (off# >=# end#) || isTrue# (neWord# (byteAt# addr# off#) 91##)
-            then (# s0, -1#, unsafeCoerce# () #)
-            else
-              let !o0# = skipSpace# addr# (off# +# 1#) end#
-               in if isTrue# (o0# >=# end#)
-                    then (# s0, -1#, unsafeCoerce# () #)
+    FastParser $ \fpc addr# off# end# s0 ->
+      if isTrue# (off# >=# end#) || isTrue# (neWord# (byteAt# addr# off#) 91##)
+        then (# s0, -1#, unsafeCoerce# () #)
+        else
+          let !o0# = skipSpace# addr# (off# +# 1#) end#
+           in if isTrue# (o0# >=# end#)
+                then (# s0, -1#, unsafeCoerce# () #)
+                else
+                  if isTrue# (eqWord# (byteAt# addr# o0#) 93##)
+                    then (# s0, o0# +# 1#, [] #)
                     else
-                      if isTrue# (eqWord# (byteAt# addr# o0#) 93##)
-                        then (# s0, o0# +# 1#, [] #)
-                        else loopArr fpc addr# end# ep o0# [] s0
+                      let FastParser ep = elemParser
+                       in loopArr fpc addr# end# ep o0# [] s0
     where
       loopArr fpc addr# end# ep o# acc (s :: State# RealWorld) =
         case ep fpc addr# o# end# s of

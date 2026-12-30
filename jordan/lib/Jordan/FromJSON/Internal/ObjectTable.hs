@@ -46,7 +46,7 @@ data FieldSpec p
         fieldHash :: !Word,
         fieldSlot :: !Int,
         fieldDefault :: !(Maybe a),
-        fieldParser :: !(p a)
+        fieldParser :: p a
       }
 
 type role ObjectPlan nominal representational
