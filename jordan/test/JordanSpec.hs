@@ -6,6 +6,7 @@ where
 import qualified Jordan.FromJSON.AttoparsecSpec as APS
 import qualified Jordan.FromJSON.FastSpec as FS
 import qualified Jordan.FromJSON.UnboxedReportingSpec as UR
+import qualified Jordan.JSONKeySpec as JKS
 import qualified Jordan.RoundTripSpec as RTS
 import qualified Jordan.ToJSON.BuilderSpec as BS
 import Test.Hspec (hspec)
@@ -17,3 +18,4 @@ main = hspec $ do
   BS.spec
   RTS.spec
   UR.spec
+  JKS.spec

@@ -25,7 +25,10 @@ module Jordan.FromJSON.Class where
 import Control.Applicative (Alternative (..))
 import Data.Coerce
 import Data.Functor (($>))
+import Data.Functor.Const (Const (..))
+import Data.Functor.Identity (Identity (..))
 import qualified Data.Int as I
+import qualified Data.IntMap.Strict as IntMap
 import Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as Map
 import qualified Data.Monoid as Monoid
@@ -35,8 +38,10 @@ import Data.Scientific (Scientific)
 import qualified Data.Semigroup as Semigroup
 import qualified Data.Set as Set
 import qualified Data.Text as T
+import qualified Data.Text.Lazy as LT
 import qualified Data.Text.Read as TR
 import Data.Typeable
+import qualified Data.Word as W
 import GHC.Generics
 import GHC.TypeLits (KnownSymbol, symbolVal)
 import Jordan.Generic.Options
@@ -327,19 +332,138 @@ instance FromJSON a => FromJSON (Semigroup.First a) where
 instance FromJSON a => FromJSON (Semigroup.Last a) where
   fromJSON = Semigroup.Last <$> fromJSON
 
+-- | Types that can be parsed from a JSON object key ('T.Text').
+--
+-- Used by the @'FromJSON' ('Map.Map' k v)@ instance (and custom map-like
+-- containers). Supports @GeneralizedNewtypeDeriving@ and @DerivingVia@.
+class FromJSONKey a where
+  fromJSONKey :: T.Text -> Either T.Text a
+
+parseBoundedSigned :: forall a. (Integral a, Bounded a) => T.Text -> Either T.Text a
+parseBoundedSigned t =
+  case TR.signed TR.decimal t of
+    Right (i :: Integer, rest)
+      | T.null rest && i >= toInteger (minBound @a) && i <= toInteger (maxBound @a) ->
+          Right (fromInteger i)
+      | T.null rest -> Left ("JSON key integer out of bounds: " <> t)
+    _ -> Left ("Expected integer JSON key, got: " <> t)
+
+parseBoundedUnsigned :: forall a. (Integral a, Bounded a) => T.Text -> Either T.Text a
+parseBoundedUnsigned t =
+  case TR.decimal t of
+    Right (i :: Integer, rest)
+      | T.null rest && i <= toInteger (maxBound @a) ->
+          Right (fromInteger i)
+      | T.null rest -> Left ("JSON key unsigned integer out of bounds: " <> t)
+    _ -> Left ("Expected unsigned integer JSON key, got: " <> t)
+
+instance FromJSONKey T.Text where
+  fromJSONKey = Right
+  {-# INLINE fromJSONKey #-}
+
+instance FromJSONKey LT.Text where
+  fromJSONKey = Right . LT.fromStrict
+  {-# INLINE fromJSONKey #-}
+
+instance FromJSONKey String where
+  fromJSONKey = Right . T.unpack
+  {-# INLINE fromJSONKey #-}
+
+instance FromJSONKey Char where
+  fromJSONKey t = case T.uncons t of
+    Just (c, rest) | T.null rest -> Right c
+    _ -> Left ("Expected single character JSON key, got: " <> t)
+
+instance FromJSONKey Bool where
+  fromJSONKey "true" = Right True
+  fromJSONKey "false" = Right False
+  fromJSONKey t = Left ("Expected \"true\" or \"false\" JSON key, got: " <> t)
+
+instance FromJSONKey Integer where
+  fromJSONKey t =
+    case TR.signed TR.decimal t of
+      Right (i, rest) | T.null rest -> Right i
+      _ -> Left ("Expected integer JSON key, got: " <> t)
+
+instance FromJSONKey Int where
+  fromJSONKey = parseBoundedSigned
+
+instance FromJSONKey I.Int8 where
+  fromJSONKey = parseBoundedSigned
+
+instance FromJSONKey I.Int16 where
+  fromJSONKey = parseBoundedSigned
+
+instance FromJSONKey I.Int32 where
+  fromJSONKey = parseBoundedSigned
+
+instance FromJSONKey I.Int64 where
+  fromJSONKey = parseBoundedSigned
+
+instance FromJSONKey Word where
+  fromJSONKey = parseBoundedUnsigned
+
+instance FromJSONKey W.Word8 where
+  fromJSONKey = parseBoundedUnsigned
+
+instance FromJSONKey W.Word16 where
+  fromJSONKey = parseBoundedUnsigned
+
+instance FromJSONKey W.Word32 where
+  fromJSONKey = parseBoundedUnsigned
+
+instance FromJSONKey W.Word64 where
+  fromJSONKey = parseBoundedUnsigned
+
+instance (FromJSONKey a) => FromJSONKey (Identity a) where
+  fromJSONKey = fmap Identity . fromJSONKey
+  {-# INLINE fromJSONKey #-}
+
+instance (FromJSONKey a) => FromJSONKey (Const a b) where
+  fromJSONKey = fmap Const . fromJSONKey
+  {-# INLINE fromJSONKey #-}
+
+instance (FromJSONKey a) => FromJSONKey (Monoid.Dual a) where
+  fromJSONKey = fmap Monoid.Dual . fromJSONKey
+  {-# INLINE fromJSONKey #-}
+
+instance (FromJSONKey a) => FromJSONKey (Monoid.Sum a) where
+  fromJSONKey = fmap Monoid.Sum . fromJSONKey
+  {-# INLINE fromJSONKey #-}
+
+instance (FromJSONKey a) => FromJSONKey (Monoid.Product a) where
+  fromJSONKey = fmap Monoid.Product . fromJSONKey
+  {-# INLINE fromJSONKey #-}
+
+instance (FromJSONKey a) => FromJSONKey (Semigroup.Min a) where
+  fromJSONKey = fmap Semigroup.Min . fromJSONKey
+  {-# INLINE fromJSONKey #-}
+
+instance (FromJSONKey a) => FromJSONKey (Semigroup.Max a) where
+  fromJSONKey = fmap Semigroup.Max . fromJSONKey
+  {-# INLINE fromJSONKey #-}
+
+instance (FromJSONKey a) => FromJSONKey (Semigroup.First a) where
+  fromJSONKey = fmap Semigroup.First . fromJSONKey
+  {-# INLINE fromJSONKey #-}
+
+instance (FromJSONKey a) => FromJSONKey (Semigroup.Last a) where
+  fromJSONKey = fmap Semigroup.Last . fromJSONKey
+  {-# INLINE fromJSONKey #-}
+
 -- containers package
 instance (FromJSON a, Ord a) => FromJSON (Set.Set a) where
   fromJSON = Set.fromList <$> fromJSON
 
-instance FromJSON a => FromJSON (Map.Map T.Text a) where
-  fromJSON = foldMap (uncurry Map.singleton) <$> parseDictionary fromJSON
-
-instance FromJSON a => FromJSON (Map.Map Integer a) where
-  fromJSON = foldMap toSingleDict <$> parseDictionary fromJSON
+instance (FromJSONKey k, Ord k, FromJSON a) => FromJSON (Map.Map k a) where
+  fromJSON = validateJSON $ fmap parseEntries (parseDictionary fromJSON)
     where
-      toSingleDict (k, v) = case TR.signed TR.decimal k of
-        Left s -> mempty
-        Right (i, rest) -> if rest == mempty then Map.singleton i v else mempty
+      parseEntries = fmap Map.fromList . traverse (\(k, v) -> (\k' -> (k', v)) <$> fromJSONKey k)
+
+instance (FromJSON a) => FromJSON (IntMap.IntMap a) where
+  fromJSON = validateJSON $ fmap parseEntries (parseDictionary fromJSON)
+    where
+      parseEntries = fmap IntMap.fromList . traverse (\(k, v) -> (\k' -> (k', v)) <$> fromJSONKey k)
 
 instance (FromJSON a) => FromJSON (NE.NonEmpty a) where
   fromJSON = validateJSON $ fmap toNonEmpty parseArray

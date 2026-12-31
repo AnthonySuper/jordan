@@ -6,6 +6,7 @@ module Jordan
 
     -- ** Abstractly
     FromJSON (..),
+    FromJSONKey (..),
     JSONParser (..),
     JSONObjectParser (..),
     JSONTupleParser (..),
@@ -36,6 +37,7 @@ module Jordan
 
     -- ** Abstractly
     ToJSON (..),
+    ToJSONKey (..),
     JSONSerializer (..),
     JSONObjectSerializer (..),
 

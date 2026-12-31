@@ -84,6 +84,7 @@ test-suite jordan-test
         Jordan.FromJSON.AttoparsecSpec
       , Jordan.FromJSON.FastSpec
       , Jordan.FromJSON.UnboxedReportingSpec
+      , Jordan.JSONKeySpec
       , Jordan.SpecDefs
       , Jordan.ToJSON.BuilderSpec
       , Jordan.RoundTripSpec
