@@ -35,6 +35,7 @@ library
     exposed-modules:
         Jordan.Benchmark.GeoJSON
       , Jordan.Benchmark.OnlyWanted
+      , Jordan.Benchmark.Unions
     -- Modules included in this library but not exported.
     -- other-modules:
 

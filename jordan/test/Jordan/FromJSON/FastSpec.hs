@@ -1,3 +1,4 @@
+{-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TypeApplications #-}
@@ -12,6 +13,8 @@ import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as BSL
 import qualified Data.ByteString.Unsafe as BSU
 import Data.Either (isLeft, isRight)
+import Data.Functor (($>))
+import Data.List (permutations)
 import qualified Data.Map.Strict as Map
 import Data.Scientific (Scientific)
 import Data.Text (Text)
@@ -20,6 +23,7 @@ import Data.Text.Encoding (encodeUtf8)
 import Data.Word (Word8)
 import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Marshal.Utils (copyBytes, fillBytes)
+import GHC.Generics (Generic)
 import Jordan
 import Jordan.FromJSON.Fast
 import Jordan.SpecDefs (basicParsingSpec)
@@ -82,6 +86,156 @@ instance FromJSON RecNode where
 -- | Build a 70-field object parser to exercise the >64-field (large) path.
 parse70Fields :: JSONParser p => p [Int]
 parse70Fields = parseObject $ traverse (\i -> parseField (T.pack ("f" <> show i))) [1 :: Int .. 70]
+
+-- | Tagged multi-variant union (10 variants + shared tag + non-const fallback).
+data TaggedUnion
+  = TUAlpha !Int !Text !(Maybe Double)
+  | TUBeta !Int !Bool
+  | TUGamma !Text !Text
+  | TUSharedInt !Int
+  | TUSharedText !Text
+  | TUWildcard !Text !Int
+  | TUEmptyDefault !Int
+  deriving (Eq, Show)
+
+instance FromJSON TaggedUnion where
+  fromJSON =
+    parseObject
+      ( parseFieldWith @_ @() "type" (parseTextConstant "alpha")
+          *> ( TUAlpha
+                 <$> parseField "id"
+                 <*> parseField "name"
+                 <*> parseFieldWithDefault "score" (Just <$> fromJSON) Nothing
+             )
+      )
+      <> parseObject
+        ( parseFieldWith @_ @() "type" (parseTextConstant "beta")
+            *> (TUBeta <$> parseField "id" <*> parseField "flag")
+        )
+      <> parseObject
+        ( parseFieldWith @_ @() "type" (parseTextConstant "gamma")
+            *> (TUGamma <$> parseField "k1" <*> parseField "k2")
+        )
+      <> parseObject
+        ( parseFieldWith @_ @() "type" (parseTextConstant "shared")
+            *> (TUSharedInt <$> parseField "payload")
+        )
+      <> parseObject
+        ( parseFieldWith @_ @() "type" (parseTextConstant "shared")
+            *> (TUSharedText <$> parseField "payload")
+        )
+      <> parseObject
+        ( TUWildcard
+            <$> parseField "type"
+            <*> parseField "wild_id"
+        )
+      <> parseObject
+        ( parseFieldWithDefault @_ @() "type" (parseTextConstant "opt") ()
+            *> (TUEmptyDefault <$> parseFieldWithDefault "n" fromJSON 99)
+        )
+
+-- | Untagged structural union with overlapping keys and differing value types.
+data StructuralUnion
+  = SUIntPayload !Int !Int
+  | SUTextPayload !Int !Text
+  | SUBoolPayload !Int !Bool
+  | SUOnlyTag !Text
+  deriving (Eq, Show)
+
+instance FromJSON StructuralUnion where
+  fromJSON =
+    parseObject (SUIntPayload <$> parseField "id" <*> parseField "payload")
+      <> parseObject (SUTextPayload <$> parseField "id" <*> parseField "payload")
+      <> parseObject (SUBoolPayload <$> parseField "id" <*> parseField "payload")
+      <> parseObject (SUOnlyTag <$> parseField "only")
+
+-- | Recursive sum type to verify union compilation terminates on recursive FromJSON.
+data Expr
+  = ELit !Int
+  | EAdd !Expr !Expr
+  | EMul !Expr !Expr
+  deriving (Eq, Show)
+
+instance FromJSON Expr where
+  fromJSON =
+    parseObject (parseFieldWith @_ @() "op" (parseTextConstant "lit") *> (ELit <$> parseField "v"))
+      <> parseObject (parseFieldWith @_ @() "op" (parseTextConstant "add") *> (EAdd <$> parseField "l" <*> parseField "r"))
+      <> parseObject (parseFieldWith @_ @() "op" (parseTextConstant "mul") *> (EMul <$> parseField "l" <*> parseField "r"))
+
+-- | Mixed object / dictionary / object union to test left-bias preservation.
+data MixedOrder
+  = MOFirst !Int
+  | MODict ![(Text, Int)]
+  | MOSecond !Int
+  deriving (Eq, Show)
+
+instance FromJSON MixedOrder where
+  fromJSON =
+    (MOFirst <$> parseObject (parseField "first"))
+      <> (MODict <$> parseDictionary fromJSON)
+      <> (MOSecond <$> parseObject (parseField "second"))
+
+-- | Generic TagInField sum type with multiple constructors.
+data GenSum
+  = GSOne {gsA :: Int, gsB :: Text}
+  | GSTwo {gsC :: Bool}
+  | GSThree {gsD :: Double, gsE :: Maybe Int}
+  | GSFour {gsF :: Text}
+  deriving (Eq, Show, Generic)
+
+instance FromJSON GenSum
+
+-- | >64 distinct keys union (25 variants x 4 unique keys = 100 keys + "type").
+parse100KeyUnion :: forall p. JSONParser p => p (Int, Int)
+parse100KeyUnion =
+  foldr1 (<>) [mkVar i | i <- [0 :: Int .. 24]]
+  where
+    mkVar :: Int -> p (Int, Int)
+    mkVar i =
+      parseObject $
+        parseFieldWith @_ @() "type" (parseTextConstant (T.pack ("v" <> show i)))
+          *> ( (,) i
+                 <$> ( (+)
+                         <$> parseField (T.pack ("a_" <> show i))
+                         <*> ( (+)
+                                 <$> parseField (T.pack ("b_" <> show i))
+                                 <*> ( (+)
+                                         <$> parseField (T.pack ("c_" <> show i))
+                                         <*> parseField (T.pack ("d_" <> show i))
+                                     )
+                             )
+                     )
+             )
+
+-- | >64 variants union (70 variants -> exercises 64-variant chunking).
+data PairTree = PLeaf !Int | PPair !PairTree !PairTree
+  deriving (Eq, Show)
+
+instance FromJSON PairTree where
+  fromJSON =
+    (PLeaf <$> fromJSON)
+      <> parseTuple (PPair <$> consumeItem <*> consumeItem)
+
+-- | Recursive TagInField sum types (both Branch-first and Leaf-first) to verify O(N) decoding.
+data DeepChainA = DeepWrapA !DeepChainA | DeepEndA !Int
+  deriving (Eq, Show, Generic)
+
+instance FromJSON DeepChainA
+
+data DeepChainB = DeepEndB !Int | DeepWrapB !DeepChainB
+  deriving (Eq, Show, Generic)
+
+instance FromJSON DeepChainB
+
+parse70VariantUnion :: forall p. JSONParser p => p (Int, Int)
+parse70VariantUnion =
+  foldr1 (<>) [mkVar i | i <- [0 :: Int .. 69]]
+  where
+    mkVar :: Int -> p (Int, Int)
+    mkVar i =
+      parseObject $
+        parseFieldWith @_ @() "type" (parseTextConstant (T.pack ("v" <> show i)))
+          *> ((,) i <$> parseField "val")
 
 spec :: Spec
 spec = describe "Jordan.FromJSON.Fast" $ do
@@ -430,3 +584,242 @@ spec = describe "Jordan.FromJSON.Fast" $ do
            in parseFast @SmallRec json == expected
                 && parseOrReport @SmallRec json == expected
                 && parseViaAttoparsec @SmallRec json == expected
+
+  describe "candidate-pruning object union (<>)" $ do
+    it "handles tagged unions with tag first, middle, last, and with leading extra keys" $ do
+      let inputs :: [(BS.ByteString, TaggedUnion)]
+          inputs =
+            [ ("{\"type\":\"alpha\",\"id\":1,\"name\":\"hi\"}", TUAlpha 1 "hi" Nothing),
+              ("{\"extra\":[1,2],\"type\":\"alpha\",\"id\":2,\"name\":\"ok\",\"score\":3.5}", TUAlpha 2 "ok" (Just 3.5)),
+              ("{\"id\":3,\"type\":\"alpha\",\"name\":\"mid\"}", TUAlpha 3 "mid" Nothing),
+              ("{\"id\":4,\"name\":\"last\",\"type\":\"alpha\"}", TUAlpha 4 "last" Nothing),
+              ("{\"\\u0074ype\":\"\\u0062eta\",\"id\":5,\"flag\":true}", TUBeta 5 True),
+              ("{\"type\":\"shared\",\"payload\":42}", TUSharedInt 42),
+              ("{\"type\":\"shared\",\"payload\":\"hello\"}", TUSharedText "hello"),
+              ("{\"payload\":\"hello\",\"type\":\"shared\"}", TUSharedText "hello"),
+              ("{\"type\":\"other\",\"wild_id\":77}", TUWildcard "other" 77),
+              ("{\"wild_id\":88,\"type\":\"other\"}", TUWildcard "other" 88),
+              ("{}", TUEmptyDefault 99),
+              ("{\"unknown\":123}", TUEmptyDefault 99),
+              ("{\"type\":\"opt\",\"n\":12}", TUEmptyDefault 12)
+            ]
+      mapM_
+        ( \(bs, expected) -> do
+            parseFast @TaggedUnion bs `shouldBe` Right expected
+            parseOrReport @TaggedUnion bs `shouldBe` Right expected
+            parseViaAttoparsec @TaggedUnion bs `shouldBe` Right expected
+        )
+        inputs
+
+    it "rejects non-matching tagged union inputs identically across parsers" $ do
+      let badInputs :: [BS.ByteString]
+          badInputs =
+            [ "{\"type\":\"alpha\",\"id\":\"not-int\",\"name\":\"hi\"}",
+              "{\"type\":\"shared\",\"payload\":true}",
+              "{\"type\":123,\"id\":1}",
+              "{\"type\":\"beta\",\"id\":1,\"flag\":true,\"bad\":tru}",
+              "[1,2,3]",
+              "\"hello\"",
+              "null"
+            ]
+      mapM_
+        ( \bs -> do
+            parseFast @TaggedUnion bs `shouldSatisfy` isLeft
+            parseOrReport @TaggedUnion bs `shouldSatisfy` isLeft
+            parseViaAttoparsec @TaggedUnion bs `shouldSatisfy` isLeft
+        )
+        badInputs
+
+    it "handles untagged structural unions with overlapping keys and differing value types" $ do
+      let inputs :: [(BS.ByteString, StructuralUnion)]
+          inputs =
+            [ ("{\"id\":1,\"payload\":10}", SUIntPayload 1 10),
+              ("{\"payload\":\"abc\",\"id\":2}", SUTextPayload 2 "abc"),
+              ("{\"id\":3,\"payload\":false,\"extra\":{\"x\":1}}", SUBoolPayload 3 False),
+              ("{\"only\":\"yes\",\"id\":1}", SUOnlyTag "yes"),
+              -- Left-biased priority: SUIntPayload wins over SUOnlyTag when both match
+              ("{\"id\":9,\"payload\":99,\"only\":\"both\"}", SUIntPayload 9 99)
+            ]
+      mapM_
+        ( \(bs, expected) -> do
+            parseFast @StructuralUnion bs `shouldBe` Right expected
+            parseOrReport @StructuralUnion bs `shouldBe` Right expected
+            parseViaAttoparsec @StructuralUnion bs `shouldBe` Right expected
+        )
+        inputs
+
+    it "matches sequential semantics on duplicate keys in unions" $ do
+      let cases :: [BS.ByteString]
+          cases =
+            [ "{\"type\":\"alpha\",\"id\":1,\"id\":2,\"name\":\"ok\"}",
+              "{\"id\":\"bad\",\"id\":2,\"payload\":10}",
+              "{\"id\":1,\"payload\":\"bad\",\"payload\":2}",
+              "{\"type\":\"alpha\",\"type\":\"beta\",\"id\":1,\"flag\":true,\"name\":\"x\"}",
+              "{\"id\":1,\"type\":\"alpha\",\"id\":2,\"name\":\"ok\"}"
+            ]
+      mapM_
+        ( \bs -> do
+            let rFast = parseFast @TaggedUnion bs
+                rRep = parseOrReport @TaggedUnion bs
+                rAtto = parseViaAttoparsec @TaggedUnion bs
+            isRight rFast `shouldBe` isRight rRep
+            isRight rFast `shouldBe` isRight rAtto
+            case (rFast, rRep, rAtto) of
+              (Right a, Right b, Right c) -> do
+                a `shouldBe` b
+                a `shouldBe` c
+              _ -> pure ()
+        )
+        cases
+      mapM_
+        ( \bs -> do
+            let rFast = parseFast @StructuralUnion bs
+                rRep = parseOrReport @StructuralUnion bs
+                rAtto = parseViaAttoparsec @StructuralUnion bs
+            isRight rFast `shouldBe` isRight rRep
+            isRight rFast `shouldBe` isRight rAtto
+            case (rFast, rRep, rAtto) of
+              (Right a, Right b, Right c) -> do
+                a `shouldBe` b
+                a `shouldBe` c
+              _ -> pure ()
+        )
+        cases
+
+    it "preserves left-bias across mixed object and non-object alternatives" $ do
+      -- {"second": 5} matches MODict BEFORE MOSecond!
+      let bs1 = "{\"second\": 5}"
+      parseFast @MixedOrder bs1 `shouldBe` Right (MODict [("second", 5)])
+      parseOrReport @MixedOrder bs1 `shouldBe` Right (MODict [("second", 5)])
+      -- {"second": 5, "extra": "not-int"} fails MODict, so falls through to MOSecond!
+      let bs2 = "{\"second\": 5, \"extra\": \"not-int\"}"
+      parseFast @MixedOrder bs2 `shouldBe` Right (MOSecond 5)
+      parseOrReport @MixedOrder bs2 `shouldBe` Right (MOSecond 5)
+      -- {"first": 1, "second": 2} matches MOFirst first!
+      let bs3 = "{\"first\": 1, \"second\": 2}"
+      parseFast @MixedOrder bs3 `shouldBe` Right (MOFirst 1)
+      parseOrReport @MixedOrder bs3 `shouldBe` Right (MOFirst 1)
+
+    it "parses recursive sum types without hanging" $ do
+      let input = "{\"op\":\"add\",\"l\":{\"op\":\"lit\",\"v\":1},\"r\":{\"op\":\"mul\",\"l\":{\"op\":\"lit\",\"v\":2},\"r\":{\"op\":\"lit\",\"v\":3}}}"
+          expected = EAdd (ELit 1) (EMul (ELit 2) (ELit 3))
+      parseFast @Expr input `shouldBe` Right expected
+      parseOrReport @Expr input `shouldBe` Right expected
+      parseViaAttoparsec @Expr input `shouldBe` Right expected
+
+    it "parses Generic TagInField sum types identically across parsers" $ do
+      let inputs :: [(BS.ByteString, GenSum)]
+          inputs =
+            [ ("{\"GSOne\":{\"gsA\":1,\"gsB\":\"hi\"}}", GSOne 1 "hi"),
+              ("{\"GSTwo\":{\"gsC\":true}}", GSTwo True),
+              ("{\"GSThree\":{\"gsD\":2.5}}", GSThree 2.5 Nothing),
+              ("{\"GSFour\":{\"gsF\":\"ok\"}}", GSFour "ok")
+            ]
+      mapM_
+        ( \(bs, expected) -> do
+            parseFast @GenSum bs `shouldBe` Right expected
+            parseOrReport @GenSum bs `shouldBe` Right expected
+            parseViaAttoparsec @GenSum bs `shouldBe` Right expected
+        )
+        inputs
+
+    it "handles unions with >64 distinct keys (100+ keys)" $ do
+      mapM_
+        ( \i -> do
+            let s = BS8.pack (show i)
+                bsFirst = "{\"type\":\"v" <> s <> "\",\"a_" <> s <> "\":1,\"b_" <> s <> "\":2,\"c_" <> s <> "\":3,\"d_" <> s <> "\":4}"
+                bsLast = "{\"a_" <> s <> "\":1,\"b_" <> s <> "\":2,\"c_" <> s <> "\":3,\"d_" <> s <> "\":4,\"type\":\"v" <> s <> "\"}"
+            parseFastWith parse100KeyUnion bsFirst `shouldBe` Right (i, 10 :: Int)
+            parseFastWith parse100KeyUnion bsLast `shouldBe` Right (i, 10 :: Int)
+            parseOrReportWith parse100KeyUnion bsLast `shouldBe` Right (i, 10 :: Int)
+        )
+        [0 :: Int, 12, 24]
+
+    it "handles unions with >64 variants (70 variants via chunking)" $ do
+      mapM_
+        ( \(i :: Int) -> do
+            let s = BS8.pack (show i)
+                bsFirst = "{\"type\":\"v" <> s <> "\",\"val\":" <> s <> "}"
+                bsLast = "{\"val\":" <> s <> ",\"type\":\"v" <> s <> "\"}"
+            parseFastWith parse70VariantUnion bsFirst `shouldBe` Right (i, i)
+            parseFastWith parse70VariantUnion bsLast `shouldBe` Right (i, i)
+            parseOrReportWith parse70VariantUnion bsLast `shouldBe` Right (i, i)
+        )
+        [0 :: Int, 31, 63, 64, 69]
+
+    it "does not return defaults for a rejected variant whose unique optional field failed" $ do
+      let p :: forall p. JSONParser p => p (Either Int Int)
+          p =
+            parseObject (Left <$> parseFieldWithDefault "opt" fromJSON 0)
+              <> parseObject (Right <$> parseField "other")
+          bs = "{\"opt\":\"not_an_int\"}"
+      parseFastWith @(Either Int Int) p bs `shouldSatisfy` isLeft
+      parseOrReportWith @(Either Int Int) p bs `shouldSatisfy` isLeft
+      -- When a second default variant follows, the second variant (not the rejected first) wins:
+      let p2 :: forall p. JSONParser p => p (Either Int Int)
+          p2 =
+            parseObject (Left <$> parseFieldWithDefault "opt" fromJSON 0)
+              <> parseObject (Right <$> parseFieldWithDefault "other" fromJSON 99)
+      parseFastWith @(Either Int Int) p2 bs `shouldBe` Right (Right 99)
+      parseOrReportWith @(Either Int Int) p2 bs `shouldBe` Right (Right 99)
+
+    it "handles recursive tuple parsers without hanging" $ do
+      let bs = "[[1,2],[3,[4,5]]]"
+          expected = Right (PPair (PPair (PLeaf 1) (PLeaf 2)) (PPair (PLeaf 3) (PPair (PLeaf 4) (PLeaf 5))))
+      parseFast @PairTree bs `shouldBe` expected
+      parseOrReport @PairTree bs `shouldBe` expected
+      parseViaAttoparsec @PairTree bs `shouldBe` expected
+      parseFast @PairTree "42" `shouldBe` Right (PLeaf 42)
+
+    it "decodes deep recursive TagInField sums in linear time regardless of constructor order" $ do
+      let depth = 4000 :: Int
+          mkChainA 0 = "{\"DeepEndA\":42}"
+          mkChainA n = "{\"DeepWrapA\":" <> mkChainA (n - 1) <> "}"
+          mkValA 0 = DeepEndA 42
+          mkValA n = DeepWrapA (mkValA (n - 1))
+          mkChainB 0 = "{\"DeepEndB\":42}"
+          mkChainB n = "{\"DeepWrapB\":" <> mkChainB (n - 1) <> ",\"ignored\":1}"
+          mkValB 0 = DeepEndB 42
+          mkValB n = DeepWrapB (mkValB (n - 1))
+      parseFast @DeepChainA (mkChainA depth) `shouldBe` Right (mkValA depth)
+      parseFast @DeepChainB (mkChainB depth) `shouldBe` Right (mkValB depth)
+      -- Left-bias when both constructors appear in the same object:
+      let collideB = "{\"DeepWrapB\":{\"DeepEndB\":1},\"DeepEndB\":99}"
+      parseFast @DeepChainB collideB `shouldBe` Right (DeepEndB 99)
+      parseOrReport @DeepChainB collideB `shouldBe` Right (DeepEndB 99)
+      -- Adversarial deep chain with failing earlier-variant key at every level (must stay O(N), not O(2^N)):
+      let mkAdvB 0 = "{\"DeepEndB\":42}"
+          mkAdvB n = "{\"DeepWrapB\":" <> mkAdvB (n - 1) <> ",\"DeepEndB\":\"bad\"}"
+      parseFast @DeepChainB (mkAdvB depth) `shouldBe` Right (mkValB depth)
+
+    it "handles all key permutations identically for tagged unions" $ do
+      let kvs = ["\"type\":\"alpha\"", "\"id\":7", "\"name\":\"perm\"", "\"score\":1.5", "\"extra\":[1,true]"]
+      mapM_
+        ( \perm -> do
+            let bs = "{" <> BS.intercalate "," perm <> "}"
+                expected = Right (TUAlpha 7 "perm" (Just 1.5))
+            parseFast @TaggedUnion bs `shouldBe` expected
+            parseOrReport @TaggedUnion bs `shouldBe` expected
+            parseViaAttoparsec @TaggedUnion bs `shouldBe` expected
+        )
+        (permutations kvs)
+
+    modifyMaxSuccess (const 1000) $
+      prop "never crashes and agrees between Fast and Reporting on JSON-biased fuzz bytes for unions" $
+        \(JsonBiasBS bs) ->
+          let t1 = parseFast @TaggedUnion bs
+              t2 = parseOrReport @TaggedUnion bs
+              s1 = parseFast @StructuralUnion bs
+              s2 = parseOrReport @StructuralUnion bs
+              e1 = parseFast @Expr bs
+              e2 = parseOrReport @Expr bs
+              m1 = parseFast @MixedOrder bs
+              m2 = parseOrReport @MixedOrder bs
+           in (isRight t1 == isRight t2)
+                && (isRight s1 == isRight s2)
+                && (isRight e1 == isRight e2)
+                && (isRight m1 == isRight m2)
+                && either (const True) (\v -> t2 == Right v) t1
+                && either (const True) (\v -> s2 == Right v) s1
+                && either (const True) (\v -> e2 == Right v) e1
+                && either (const True) (\v -> m2 == Right v) m1

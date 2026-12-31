@@ -19,14 +19,20 @@ module Jordan.FromJSON.Internal.ObjectTable
     ObjectPlan (..),
     CompiledObject (..),
     SmallArr (..),
+    SomeFieldParser (..),
     planField,
     planFieldDefault,
     compileObjectPlan,
+    mapCompiledObject,
+    collectPartialFields,
     lookupFieldAddr#,
     lookupFieldBS#,
     indexFieldMeta,
     initObjectSlots#,
     evalPartial,
+    listToSmallArr,
+    emptyIntArr,
+    nextPow2,
   )
 where
 
@@ -80,6 +86,16 @@ type role PartialObj nominal representational
 
 evalPartial :: PartialObj p a -> a
 evalPartial (PartialObj f t) = f (evalPartialTree t)
+
+data SomeFieldParser p = forall b. SomeFieldParser (p b)
+
+collectPartialTree :: PartialTree p b -> [(Int, SomeFieldParser p)] -> [(Int, SomeFieldParser p)]
+collectPartialTree PTUnit acc = acc
+collectPartialTree (PTLeaf slot _ p) acc = (slot, SomeFieldParser p) : acc
+collectPartialTree (PTPair _ l r) acc = collectPartialTree l (collectPartialTree r acc)
+
+collectPartialFields :: PartialObj p a -> [(Int, SomeFieldParser p)]
+collectPartialFields (PartialObj _ t) = collectPartialTree t []
 
 newtype SlotInit p a = SlotInit
   { runSlotInit ::
@@ -205,6 +221,20 @@ data CompiledObject p a = CompiledObject
       State# s ->
       (# State# s, State# s -> (# State# s, a #) #)
   }
+
+type role CompiledObject nominal representational
+
+mapCompiledObject :: (a -> b) -> CompiledObject p a -> CompiledObject p b
+mapCompiledObject f co =
+  co
+    { coPartial = case coPartial co of
+        PartialObj h t -> PartialObj (f . h) t,
+      coInit = \marr# s0 ->
+        case coInit co marr# s0 of
+          (# s1, readA #) ->
+            (# s1, \st -> case readA st of (# st', a #) -> (# st', f a #) #)
+    }
+{-# INLINE mapCompiledObject #-}
 
 nextPow2 :: Int -> Int
 nextPow2 n = go 1
