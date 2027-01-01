@@ -67,6 +67,7 @@ library
       , Jordan.ToJSON.Class
       , Jordan.ToJSON.Builder
       , Jordan.Generic.Options
+      , Jordan.Discriminated
       , Jordan
     hs-source-dirs:   lib
     default-language: Haskell2010
@@ -81,7 +82,8 @@ test-suite jordan-test
       , QuickCheck
       , quickcheck-text
     other-modules:
-        Jordan.FromJSON.AttoparsecSpec
+        Jordan.DiscriminatedSpec
+      , Jordan.FromJSON.AttoparsecSpec
       , Jordan.FromJSON.FastSpec
       , Jordan.FromJSON.UnboxedReportingSpec
       , Jordan.JSONKeySpec

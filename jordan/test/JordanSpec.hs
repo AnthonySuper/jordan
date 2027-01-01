@@ -3,6 +3,7 @@ module Main
   )
 where
 
+import qualified Jordan.DiscriminatedSpec as DS
 import qualified Jordan.FromJSON.AttoparsecSpec as APS
 import qualified Jordan.FromJSON.FastSpec as FS
 import qualified Jordan.FromJSON.UnboxedReportingSpec as UR
@@ -19,3 +20,4 @@ main = hspec $ do
   RTS.spec
   UR.spec
   JKS.spec
+  DS.spec

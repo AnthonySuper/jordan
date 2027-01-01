@@ -567,6 +567,10 @@ instance GToJSON V1 where
 class GToJSONObject v where
   gToJSONObject :: (JSONObjectSerializer f) => ToJSONOptions -> f (v a)
 
+instance GToJSONObject U1 where
+  gToJSONObject _ = conquer
+  {-# INLINE gToJSONObject #-}
+
 instance {-# OVERLAPPABLE #-} (GToJSON f, KnownSymbol selector) => GToJSONObject (S1 (MetaSel (Just selector) su ss ds) f) where
   gToJSONObject o =
     contramap (\(M1 a) -> a) $
