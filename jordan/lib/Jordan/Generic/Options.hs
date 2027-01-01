@@ -2,16 +2,24 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE GADTs #-}
+{-# LANGUAGE KindSignatures #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE QuantifiedConstraints #-}
 {-# LANGUAGE RankNTypes #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE TypeFamilies #-}
 {-# LANGUAGE TypeOperators #-}
 {-# LANGUAGE UndecidableInstances #-}
 
 module Jordan.Generic.Options where
 
+import Data.Char (isLower, isUpper, toLower, toUpper)
 import Data.Coerce
+import Data.Kind (Type)
+import Data.List (stripPrefix)
+import Data.Maybe (fromMaybe)
+import Data.Proxy (Proxy (..))
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Type.Bool
@@ -20,7 +28,7 @@ import GHC.Exts (Constraint)
 import GHC.Generics
 import GHC.TypeLits
 
-type Representational (f :: * -> *) =
+type Representational (f :: Type -> Type) =
   (forall a b. (Coercible a b) => Coercible (f a) (f b) :: Constraint)
 
 data SumTypeEncoding
@@ -61,7 +69,7 @@ newtype PartOfSum f a = MkPartOfSum {getPartOfSum :: f a}
 --  deriving via (WithOptions '[KeepNothingFields] PersonFilter) instance (ToJSON PersonFilter)
 --  deriving via (WithOptions '[KeepNothingFields] PersonFilter) instance (FromJSON PersonFilter)
 -- @
-newtype WithOptions (options :: [*]) a = WithOptions {getWithOptions :: a}
+newtype WithOptions (options :: [Type]) a = WithOptions {getWithOptions :: a}
   deriving (Show, Eq, Ord)
 
 -- | Newtype for use with GeneralizedNewtypeDeriving.
@@ -71,6 +79,88 @@ data OmitNothingFields = OmitNothingFields
 -- | Keep nothing fields.
 -- Will have us omit @ null @ when serializing Maybe types.
 data KeepNothingFields = KeepNothingFields
+
+-- | Type-level option specifying a 'StringModifier' for record field labels.
+data FieldLabelModifier (mod :: Type)
+
+-- | Type-level option specifying a 'StringModifier' for constructor tags and enum names.
+data ConstructorTagModifier (mod :: Type)
+
+-- | Typeclass for type-level string transformations usable with
+-- 'FieldLabelModifier' and 'ConstructorTagModifier'.
+class StringModifier (mod :: Type) where
+  modifyString :: Proxy mod -> String -> String
+
+-- | Convert camelCase or PascalCase to @snake_case@.
+data SnakeCase
+
+instance StringModifier SnakeCase where
+  modifyString _ = camelTo2 '_'
+
+-- | Convert camelCase or PascalCase to @kebab-case@.
+data KebabCase
+
+instance StringModifier KebabCase where
+  modifyString _ = camelTo2 '-'
+
+-- | Lowercase the first character of a name.
+data LowerFirst
+
+instance StringModifier LowerFirst where
+  modifyString _ [] = []
+  modifyString _ (c : cs) = toLower c : cs
+
+-- | Uppercase the first character of a name.
+data UpperFirst
+
+instance StringModifier UpperFirst where
+  modifyString _ [] = []
+  modifyString _ (c : cs) = toUpper c : cs
+
+-- | Lowercase all characters of a name.
+data LowerCase
+
+instance StringModifier LowerCase where
+  modifyString _ = map toLower
+
+-- | Uppercase all characters of a name.
+data UpperCase
+
+instance StringModifier UpperCase where
+  modifyString _ = map toUpper
+
+-- | Strip a literal prefix if present; otherwise leave the string unchanged.
+data DropPrefix (prefix :: Symbol)
+
+instance (KnownSymbol prefix) => StringModifier (DropPrefix prefix) where
+  modifyString _ s = fromMaybe s (stripPrefix (symbolVal (Proxy @prefix)) s)
+
+-- | Drop the first @n@ characters from a name.
+data DropN (n :: Nat)
+
+instance (KnownNat n) => StringModifier (DropN n) where
+  modifyString _ = drop (fromIntegral (natVal (Proxy @n)))
+
+-- | Apply the first modifier, then the second modifier.
+data ComposeModifier (first :: Type) (second :: Type)
+
+instance (StringModifier first, StringModifier second) => StringModifier (ComposeModifier first second) where
+  modifyString _ = modifyString (Proxy @second) . modifyString (Proxy @first)
+
+-- | Convert a camelCase or PascalCase identifier to a delimiter-separated
+-- lowercase identifier (e.g., @camelTo2 '_' "myHTTPField" == "my_http_field"@).
+camelTo2 :: Char -> String -> String
+camelTo2 c = map toLower . go2 . go1
+  where
+    go1 "" = ""
+    go1 (x : u : l : xs)
+      | x /= c && isUpper u && isLower l = x : c : u : l : go1 xs
+    go1 (x : xs) = x : go1 xs
+
+    go2 "" = ""
+    go2 (l : u : xs)
+      | isLower l && isUpper u = l : c : u : go2 xs
+    go2 (x : xs) = x : go2 xs
 
 fullyQualifyName ::
   TypeRep ->

@@ -1,28 +1,71 @@
 {-# LANGUAGE CPP #-}
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE OverloadedLabels #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE StandaloneDeriving #-}
 {-# LANGUAGE TypeApplications #-}
 
 module Main where
 
-import Data.Aeson (encode)
+import Data.Aeson (Value (..), encode)
 import qualified Data.ByteString.Lazy as BS
 #if MIN_VERSION_openapi3(3,2,5)
 import qualified Data.HashMap.Strict.InsOrd.Compat as I
 #else
 import qualified Data.HashMap.Strict.InsOrd as I
 #endif
+import Data.Int (Int16, Int32, Int64, Int8)
+import Data.List.NonEmpty (NonEmpty)
 import Data.OpenApi
 import Data.OpenApi.Declare (Declare, evalDeclare, execDeclare)
 import Data.OpenApi.Internal
 import Data.Proxy (Proxy (..))
+import Data.Set (Set)
 import Data.Text (Text)
-import Jordan (FromJSON (..), ToJSON (..))
+import Data.Time.Clock (UTCTime)
+import Data.UUID.Types (UUID)
+import Data.Word (Word16, Word32, Word64, Word8)
+import GHC.Generics (Generic)
+import Jordan
 import Jordan.OpenAPI (JordanToJSONSchema, getFromNamed, getToNamed)
 import Jordan.OpenAPI.SpecDefs
 import Optics.Operators ((^.))
 import Optics.Optic ((%))
 import Test.Hspec (Expectation, SpecWith, before, describe, hspec, it, shouldBe, shouldContain)
+
+data SnakeUser = SnakeUser
+  { suFirstName :: Text,
+    suLastName :: Maybe Text
+  }
+  deriving (Show, Eq, Generic)
+
+deriving via
+  (WithOptions '[FieldLabelModifier (ComposeModifier (DropPrefix "su") SnakeCase), OmitNothingFields] SnakeUser)
+  instance
+    FromJSON SnakeUser
+
+deriving via
+  (WithOptions '[FieldLabelModifier (ComposeModifier (DropPrefix "su") SnakeCase), OmitNothingFields] SnakeUser)
+  instance
+    ToJSON SnakeUser
+
+data SnakeEnum
+  = FirstOption
+  | SecondOption
+  deriving (Show, Eq, Generic)
+
+deriving via
+  (WithOptions '[ConstructorTagModifier SnakeCase] SnakeEnum)
+  instance
+    FromJSON SnakeEnum
+
+deriving via
+  (WithOptions '[ConstructorTagModifier SnakeCase] SnakeEnum)
+  instance
+    ToJSON SnakeEnum
 
 main = do
   hspec $ do
@@ -31,6 +74,8 @@ main = do
     recursiveScenarios
     primitiveScenarios
     discriminatorScenarios
+    standardInstanceSchemas
+    genericOptionSchemas
 
 shouldMakeNamedTo ::
   (ToJSON a) =>
@@ -174,3 +219,82 @@ discriminatorScenarios = describe "OpenAPI 3 discriminator support" $ do
         eitherS = evalDeclare (getFromNamed (Proxy @(Either File Directory))) mempty ^. #_namedSchemaSchema
     (inlineS ^. #_schemaDiscriminator) `shouldBe` Nothing
     (eitherS ^. #_schemaDiscriminator) `shouldBe` Nothing
+
+standardInstanceSchemas = describe "standard instance schemas" $ do
+  it "emits OpenApiInteger for signed and unsigned bounded integer types" $ do
+    let checkInt :: forall a. (FromJSON a, ToJSON a) => Proxy a -> Maybe Text -> Expectation
+        checkInt p expectedFmt = do
+          let fromS = evalDeclare (getFromNamed p) mempty ^. #_namedSchemaSchema
+              toS = evalDeclare (getToNamed p) mempty ^. #_namedSchemaSchema
+          (fromS ^. #_schemaType) `shouldBe` Just OpenApiInteger
+          (toS ^. #_schemaType) `shouldBe` Just OpenApiInteger
+          (fromS ^. #_schemaFormat) `shouldBe` expectedFmt
+          (toS ^. #_schemaFormat) `shouldBe` expectedFmt
+    checkInt (Proxy @Int8) Nothing
+    checkInt (Proxy @Int16) Nothing
+    checkInt (Proxy @Int32) (Just "int32")
+    checkInt (Proxy @Int64) (Just "int64")
+    checkInt (Proxy @Word) Nothing
+    checkInt (Proxy @Word8) Nothing
+    checkInt (Proxy @Word16) Nothing
+    checkInt (Proxy @Word32) Nothing
+    checkInt (Proxy @Word64) Nothing
+
+  it "emits uniqueItems: true for Set in both FromJSON and ToJSON" $ do
+    let fromS = evalDeclare (getFromNamed (Proxy @(Set Int))) mempty ^. #_namedSchemaSchema
+        toS = evalDeclare (getToNamed (Proxy @(Set Int))) mempty ^. #_namedSchemaSchema
+    (fromS ^. #_schemaType) `shouldBe` Just OpenApiArray
+    (toS ^. #_schemaType) `shouldBe` Just OpenApiArray
+    (fromS ^. #_schemaUniqueItems) `shouldBe` Just True
+    (toS ^. #_schemaUniqueItems) `shouldBe` Just True
+
+  it "emits minItems: 1 for NonEmpty in both FromJSON and ToJSON" $ do
+    let fromS = evalDeclare (getFromNamed (Proxy @(NonEmpty Int))) mempty ^. #_namedSchemaSchema
+        toS = evalDeclare (getToNamed (Proxy @(NonEmpty Int))) mempty ^. #_namedSchemaSchema
+    (fromS ^. #_schemaType) `shouldBe` Just OpenApiArray
+    (toS ^. #_schemaType) `shouldBe` Just OpenApiArray
+    (fromS ^. #_schemaMinItems) `shouldBe` Just 1
+    (toS ^. #_schemaMinItems) `shouldBe` Just 1
+
+  it "emits OpenApiArray with OpenApiItemsArray for tuples" $ do
+    let fromS = evalDeclare (getFromNamed (Proxy @(Int, Text, Bool))) mempty ^. #_namedSchemaSchema
+        toS = evalDeclare (getToNamed (Proxy @(Int, Text, Bool))) mempty ^. #_namedSchemaSchema
+    (fromS ^. #_schemaType) `shouldBe` Just OpenApiArray
+    (toS ^. #_schemaType) `shouldBe` Just OpenApiArray
+    case fromS ^. #_schemaItems of
+      Just (OpenApiItemsArray xs) -> length xs `shouldBe` 3
+      other -> error ("Unexpected FromJSON tuple items: " <> show other)
+    case toS ^. #_schemaItems of
+      Just (OpenApiItemsArray xs) -> length xs `shouldBe` 3
+      other -> error ("Unexpected ToJSON tuple items: " <> show other)
+
+  it "emits uuid format for UUID in both FromJSON and ToJSON" $ do
+    let fromS = evalDeclare (getFromNamed (Proxy @UUID)) mempty ^. #_namedSchemaSchema
+        toS = evalDeclare (getToNamed (Proxy @UUID)) mempty ^. #_namedSchemaSchema
+    (fromS ^. #_schemaType) `shouldBe` Just OpenApiString
+    (toS ^. #_schemaType) `shouldBe` Just OpenApiString
+    (fromS ^. #_schemaFormat) `shouldBe` Just "uuid"
+    (toS ^. #_schemaFormat) `shouldBe` Just "uuid"
+
+  it "emits date-time format for UTCTime in both FromJSON and ToJSON" $ do
+    let fromS = evalDeclare (getFromNamed (Proxy @UTCTime)) mempty ^. #_namedSchemaSchema
+        toS = evalDeclare (getToNamed (Proxy @UTCTime)) mempty ^. #_namedSchemaSchema
+    (fromS ^. #_schemaType) `shouldBe` Just OpenApiString
+    (toS ^. #_schemaType) `shouldBe` Just OpenApiString
+    (fromS ^. #_schemaFormat) `shouldBe` Just "date-time"
+    (toS ^. #_schemaFormat) `shouldBe` Just "date-time"
+
+genericOptionSchemas = describe "Generic WithOptions OpenAPI schemas" $ do
+  it "applies FieldLabelModifier to object properties and required list" $ do
+    let fromS = evalDeclare (getFromNamed (Proxy @SnakeUser)) mempty ^. #_namedSchemaSchema
+        toS = evalDeclare (getToNamed (Proxy @SnakeUser)) mempty ^. #_namedSchemaSchema
+    I.keys (fromS ^. #_schemaProperties) `shouldBe` ["first_name", "last_name"]
+    I.keys (toS ^. #_schemaProperties) `shouldBe` ["first_name", "last_name"]
+    (fromS ^. #_schemaRequired) `shouldBe` ["first_name"]
+    (toS ^. #_schemaRequired) `shouldBe` ["first_name"]
+
+  it "applies ConstructorTagModifier to enum values" $ do
+    let fromS = evalDeclare (getFromNamed (Proxy @SnakeEnum)) mempty ^. #_namedSchemaSchema
+        toS = evalDeclare (getToNamed (Proxy @SnakeEnum)) mempty ^. #_namedSchemaSchema
+    (fromS ^. #_schemaEnum) `shouldBe` Just [String "first_option", String "second_option"]
+    (toS ^. #_schemaEnum) `shouldBe` Just [String "first_option", String "second_option"]

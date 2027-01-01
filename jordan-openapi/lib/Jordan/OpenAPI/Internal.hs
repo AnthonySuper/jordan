@@ -318,6 +318,7 @@ instance JSONParser JSONSchema where
         mempty
   parseNumber = onlyUnnamed $ (#_schemaType ?~ OpenApiNumber) mempty
   parseInteger = onlyUnnamed $ (#_schemaType ?~ OpenApiInteger) mempty
+  parseBoundedInteger = onlyUnnamed $ (#_schemaType ?~ OpenApiInteger) mempty
   parseTextConstant t =
     void
       . onlyUnnamed
@@ -335,6 +336,16 @@ instance JSONParser JSONSchema where
     JSONSchema
       . fmap
         (#_namedSchemaSchema % #_schemaFormat ?~ format)
+      . getJSONSchema
+  addUniqueItems =
+    JSONSchema
+      . fmap
+        (#_namedSchemaSchema % #_schemaUniqueItems ?~ True)
+      . getJSONSchema
+  addMinItems n =
+    JSONSchema
+      . fmap
+        (#_namedSchemaSchema % #_schemaMinItems ?~ n)
       . getJSONSchema
 
 instance JSONSerializer JSONSchema where
@@ -385,6 +396,21 @@ instance JSONSerializer JSONSchema where
   nameSerializer t = \ser -> JSONSchema $ do
     (NamedSchema _ s) <- getJSONSchema ser
     pure $ NamedSchema (Just $ encodeRefName t) s
+  addSerializerFormat format =
+    JSONSchema
+      . fmap
+        (#_namedSchemaSchema % #_schemaFormat ?~ format)
+      . getJSONSchema
+  addSerializerUniqueItems =
+    JSONSchema
+      . fmap
+        (#_namedSchemaSchema % #_schemaUniqueItems ?~ True)
+      . getJSONSchema
+  addSerializerMinItems n =
+    JSONSchema
+      . fmap
+        (#_namedSchemaSchema % #_schemaMinItems ?~ n)
+      . getJSONSchema
 
 -- | Get documentation for a type that implements 'Jordan.FromJSON.Class.FromJSON', in the @ Declare @ environment.
 --

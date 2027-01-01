@@ -23,6 +23,7 @@ import Data.Functor.Contravariant.Divisible
 import Data.Functor.Identity (Identity (..))
 import qualified Data.Int as I
 import qualified Data.IntMap.Strict as IntMap
+import Data.Kind (Type)
 import Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as Map
 import qualified Data.Monoid as Monoid
@@ -36,7 +37,11 @@ import qualified Data.Text as T
 import qualified Data.Text.Lazy as LT
 import qualified Data.Text.Lazy.Builder as TB
 import qualified Data.Text.Lazy.Builder.Int as TBi
+import Data.Time.Clock (UTCTime)
+import Data.Time.Format.ISO8601 (iso8601Show)
 import Data.Typeable (Proxy (..), TypeRep, Typeable, splitTyConApp, tyConModule, tyConName, typeRep, typeRepTyCon)
+import Data.UUID.Types (UUID)
+import qualified Data.UUID.Types as UUID
 import Data.Void (Void, absurd)
 import qualified Data.Word as W
 import GHC.Generics
@@ -144,6 +149,42 @@ class (Selectable f, Representational f) => JSONSerializer f where
     f Int
   serializeInt = contramap fromIntegral serializeNumber
   {-# INLINE serializeInt #-}
+  serializeInt8 ::
+    f I.Int8
+  serializeInt8 = contramap toInteger serializeInteger
+  {-# INLINE serializeInt8 #-}
+  serializeInt16 ::
+    f I.Int16
+  serializeInt16 = contramap toInteger serializeInteger
+  {-# INLINE serializeInt16 #-}
+  serializeInt32 ::
+    f I.Int32
+  serializeInt32 = contramap toInteger serializeInteger
+  {-# INLINE serializeInt32 #-}
+  serializeInt64 ::
+    f I.Int64
+  serializeInt64 = contramap toInteger serializeInteger
+  {-# INLINE serializeInt64 #-}
+  serializeWord ::
+    f Word
+  serializeWord = contramap toInteger serializeInteger
+  {-# INLINE serializeWord #-}
+  serializeWord8 ::
+    f W.Word8
+  serializeWord8 = contramap toInteger serializeInteger
+  {-# INLINE serializeWord8 #-}
+  serializeWord16 ::
+    f W.Word16
+  serializeWord16 = contramap toInteger serializeInteger
+  {-# INLINE serializeWord16 #-}
+  serializeWord32 ::
+    f W.Word32
+  serializeWord32 = contramap toInteger serializeInteger
+  {-# INLINE serializeWord32 #-}
+  serializeWord64 ::
+    f W.Word64
+  serializeWord64 = contramap toInteger serializeInteger
+  {-# INLINE serializeWord64 #-}
   serializeInteger ::
     f Integer
   serializeInteger = contramap fromInteger serializeNumber
@@ -173,6 +214,29 @@ class (Selectable f, Representational f) => JSONSerializer f where
     f a
   nameSerializer _ a = a
   {-# INLINE nameSerializer #-}
+
+  -- | Annotate a serializer with a format string (used for documentation).
+  addSerializerFormat ::
+    Text ->
+    f a ->
+    f a
+  addSerializerFormat _ a = a
+  {-# INLINE addSerializerFormat #-}
+
+  -- | Annotate an array serializer as having unique items (used for documentation).
+  addSerializerUniqueItems ::
+    f a ->
+    f a
+  addSerializerUniqueItems = id
+  {-# INLINE addSerializerUniqueItems #-}
+
+  -- | Annotate an array serializer with a minimum item count (used for documentation).
+  addSerializerMinItems ::
+    Integer ->
+    f a ->
+    f a
+  addSerializerMinItems _ = id
+  {-# INLINE addSerializerMinItems #-}
 
 -- | A class to provide the canonical way to encode a JSON.
 --
@@ -249,6 +313,42 @@ instance ToJSON Int where
   toJSON = serializeInt
   {-# INLINE toJSON #-}
 
+instance ToJSON I.Int8 where
+  toJSON = serializeInt8
+  {-# INLINE toJSON #-}
+
+instance ToJSON I.Int16 where
+  toJSON = serializeInt16
+  {-# INLINE toJSON #-}
+
+instance ToJSON I.Int32 where
+  toJSON = addSerializerFormat "int32" serializeInt32
+  {-# INLINE toJSON #-}
+
+instance ToJSON I.Int64 where
+  toJSON = addSerializerFormat "int64" serializeInt64
+  {-# INLINE toJSON #-}
+
+instance ToJSON Word where
+  toJSON = serializeWord
+  {-# INLINE toJSON #-}
+
+instance ToJSON W.Word8 where
+  toJSON = serializeWord8
+  {-# INLINE toJSON #-}
+
+instance ToJSON W.Word16 where
+  toJSON = serializeWord16
+  {-# INLINE toJSON #-}
+
+instance ToJSON W.Word32 where
+  toJSON = serializeWord32
+  {-# INLINE toJSON #-}
+
+instance ToJSON W.Word64 where
+  toJSON = serializeWord64
+  {-# INLINE toJSON #-}
+
 instance ToJSON Integer where
   toJSON = serializeInteger
   {-# INLINE toJSON #-}
@@ -263,6 +363,42 @@ instance ToJSON Double where
 
 instance {-# OVERLAPPING #-} ToJSON String where
   toJSON = contramap T.pack serializeText
+  {-# INLINE toJSON #-}
+
+instance (ToJSON a, ToJSON b) => ToJSON (a, b) where
+  toJSON = serializeTuple $ divide id serializeItem serializeItem
+  {-# INLINE toJSON #-}
+
+instance (ToJSON a, ToJSON b, ToJSON c) => ToJSON (a, b, c) where
+  toJSON =
+    serializeTuple $
+      divide (\(a, b, c) -> (a, (b, c))) serializeItem (divide id serializeItem serializeItem)
+  {-# INLINE toJSON #-}
+
+instance (ToJSON a, ToJSON b, ToJSON c, ToJSON d) => ToJSON (a, b, c, d) where
+  toJSON =
+    serializeTuple $
+      divide
+        (\(a, b, c, d) -> ((a, b), (c, d)))
+        (divide id serializeItem serializeItem)
+        (divide id serializeItem serializeItem)
+  {-# INLINE toJSON #-}
+
+instance (ToJSON a, ToJSON b, ToJSON c, ToJSON d, ToJSON e) => ToJSON (a, b, c, d, e) where
+  toJSON =
+    serializeTuple $
+      divide
+        (\(a, b, c, d, e) -> ((a, b), (c, (d, e))))
+        (divide id serializeItem serializeItem)
+        (divide id serializeItem (divide id serializeItem serializeItem))
+  {-# INLINE toJSON #-}
+
+instance ToJSON UUID where
+  toJSON = addSerializerFormat "uuid" $ contramap UUID.toText serializeText
+  {-# INLINE toJSON #-}
+
+instance ToJSON UTCTime where
+  toJSON = addSerializerFormat "date-time" $ contramap (T.pack . iso8601Show) serializeText
   {-# INLINE toJSON #-}
 
 instance forall a. (ToJSON a, Typeable a) => ToJSON (Ratio.Ratio a) where
@@ -378,6 +514,14 @@ instance ToJSONKey W.Word64 where
   toJSONKey = integralToKey
   {-# INLINE toJSONKey #-}
 
+instance ToJSONKey UUID where
+  toJSONKey = UUID.toText
+  {-# INLINE toJSONKey #-}
+
+instance ToJSONKey UTCTime where
+  toJSONKey = T.pack . iso8601Show
+  {-# INLINE toJSONKey #-}
+
 instance (ToJSONKey a) => ToJSONKey (Identity a) where
   toJSONKey = toJSONKey . runIdentity
   {-# INLINE toJSONKey #-}
@@ -423,26 +567,28 @@ instance (ToJSON a) => ToJSON (IntMap.IntMap a) where
   {-# INLINE toJSON #-}
 
 instance (ToJSON a) => ToJSON (NE.NonEmpty a) where
-  toJSON = contramap NE.toList serializeArray
+  toJSON = addSerializerMinItems 1 $ contramap NE.toList serializeArray
   {-# INLINE toJSON #-}
 
 instance (ToJSON a) => ToJSON (Set.Set a) where
-  toJSON = contramap Set.toList serializeArray
+  toJSON = addSerializerUniqueItems $ contramap Set.toList serializeArray
   {-# INLINE toJSON #-}
 
 data ToJSONOptions = ToJSONOptions
   { toJSONEncodeSums :: SumTypeEncoding,
     toJSONBaseName :: String,
     toJSONRenderEnum :: String -> String,
-    toJSONOmitNothingFields :: Bool
+    toJSONOmitNothingFields :: Bool,
+    toJSONFieldLabelModifier :: String -> String,
+    toJSONConstructorTagModifier :: String -> String
   }
 
 defaultToJSONOptions :: ToJSONOptions
 defaultToJSONOptions =
-  ToJSONOptions TagInField "" id True
+  ToJSONOptions TagInField "" id True id id
 {-# INLINE defaultToJSONOptions #-}
 
-class SpecifiesToJSONOptions (a :: [*]) where
+class SpecifiesToJSONOptions (a :: [Type]) where
   specifiedToJSONOptions :: ToJSONOptions
 
 instance SpecifiesToJSONOptions '[] where
@@ -462,6 +608,24 @@ instance
   where
   specifiedToJSONOptions =
     (specifiedToJSONOptions @xs) {toJSONOmitNothingFields = False}
+  {-# INLINE specifiedToJSONOptions #-}
+
+instance
+  (StringModifier mod, SpecifiesToJSONOptions xs) =>
+  SpecifiesToJSONOptions (FieldLabelModifier mod ': xs)
+  where
+  specifiedToJSONOptions =
+    let rest = specifiedToJSONOptions @xs
+     in rest {toJSONFieldLabelModifier = toJSONFieldLabelModifier rest . modifyString (Proxy @mod)}
+  {-# INLINE specifiedToJSONOptions #-}
+
+instance
+  (StringModifier mod, SpecifiesToJSONOptions xs) =>
+  SpecifiesToJSONOptions (ConstructorTagModifier mod ': xs)
+  where
+  specifiedToJSONOptions =
+    let rest = specifiedToJSONOptions @xs
+     in rest {toJSONConstructorTagModifier = toJSONConstructorTagModifier rest . modifyString (Proxy @mod)}
   {-# INLINE specifiedToJSONOptions #-}
 
 class GToJSON v where
@@ -486,7 +650,7 @@ instance {-# OVERLAPS #-} (KnownSymbol name) => GToJSON (C1 (MetaCons name fixit
   gToJSON opts =
     serializeTextConstant (T.pack connNameS)
     where
-      connNameS = symbolVal (Proxy :: Proxy name)
+      connNameS = toJSONConstructorTagModifier opts $ toJSONRenderEnum opts (symbolVal (Proxy :: Proxy name))
   {-# INLINE gToJSON #-}
 
 instance {-# OVERLAPS #-} (KnownSymbol name) => GToJSON (PartOfSum (C1 (MetaCons name fixity 'False) U1)) where
@@ -535,7 +699,7 @@ instance {-# OVERLAPPABLE #-} (Constructor t, GToJSON (C1 t f)) => GToJSON (Part
               (serializeFieldWith "key" $ serializeTextConstant cn)
               (serializeFieldWith "value" $ gToJSON opts)
       objName = T.pack (toJSONBaseName opts) <> "." <> cn <> ".Output"
-      cn = T.pack $ conName (undefined :: C1 t f a)
+      cn = T.pack $ toJSONConstructorTagModifier opts $ conName (undefined :: C1 t f a)
   {-# INLINE gToJSON #-}
 
 sumToEither :: (l :+: r) a -> Either (l a) (r a)
@@ -574,7 +738,7 @@ instance GToJSONObject U1 where
 instance {-# OVERLAPPABLE #-} (GToJSON f, KnownSymbol selector) => GToJSONObject (S1 (MetaSel (Just selector) su ss ds) f) where
   gToJSONObject o =
     contramap (\(M1 a) -> a) $
-      serializeFieldWith (T.pack $ symbolVal (Proxy :: Proxy selector)) (gToJSON o)
+      serializeFieldWith (T.pack $ toJSONFieldLabelModifier o $ symbolVal (Proxy :: Proxy selector)) (gToJSON o)
   {-# INLINE gToJSONObject #-}
 
 instance {-# OVERLAPS #-} (ToJSON a, KnownSymbol selector) => GToJSONObject (S1 (MetaSel (Just selector) su ss ds) (Rec0 (Maybe a))) where
@@ -584,7 +748,7 @@ instance {-# OVERLAPS #-} (ToJSON a, KnownSymbol selector) => GToJSONObject (S1 
         | toJSONOmitNothingFields o = serializeJust name toJSON
         | otherwise = serializeFieldWith name toJSON
       map (M1 (K1 a)) = a
-      name = T.pack $ symbolVal (Proxy :: Proxy selector)
+      name = T.pack $ toJSONFieldLabelModifier o $ symbolVal (Proxy :: Proxy selector)
   {-# INLINE gToJSONObject #-}
 
 instance (GToJSONObject lhs, GToJSONObject rhs) => GToJSONObject (lhs :*: rhs) where

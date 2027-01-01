@@ -29,18 +29,25 @@ import Data.Functor.Const (Const (..))
 import Data.Functor.Identity (Identity (..))
 import qualified Data.Int as I
 import qualified Data.IntMap.Strict as IntMap
+import Data.Kind (Type)
 import Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as Map
 import qualified Data.Monoid as Monoid
 import Data.Proxy (Proxy (..))
 import qualified Data.Ratio as Ratio
 import Data.Scientific (Scientific)
+import qualified Data.Scientific as Sci
 import qualified Data.Semigroup as Semigroup
 import qualified Data.Set as Set
 import qualified Data.Text as T
 import qualified Data.Text.Lazy as LT
 import qualified Data.Text.Read as TR
+import Data.Time.Calendar (fromGregorianValid)
+import Data.Time.Clock (UTCTime (..), picosecondsToDiffTime)
+import Data.Time.LocalTime (LocalTime (..), localTimeToUTC, makeTimeOfDayValid, minutesToTimeZone)
 import Data.Typeable
+import Data.UUID.Types (UUID)
+import qualified Data.UUID.Types as UUID
 import qualified Data.Word as W
 import GHC.Generics
 import GHC.TypeLits (KnownSymbol, symbolVal)
@@ -171,6 +178,15 @@ class (Functor f, forall a. Semigroup (f a), Representational f) => JSONParser f
   parseInteger ::
     f Integer
   parseInteger = round <$> parseNumber
+  parseBoundedInteger ::
+    (Integral a, Bounded a) =>
+    f a
+  parseBoundedInteger = validateJSON (check <$> parseNumber)
+    where
+      check s = case Sci.toBoundedInteger s of
+        Just i -> Right i
+        Nothing -> Left ("Integer out of bounds or non-integral: " <> T.pack (show s))
+  {-# INLINE parseBoundedInteger #-}
   parseInt ::
     f Int
   parseInt = fromInteger <$> parseInteger
@@ -202,6 +218,21 @@ class (Functor f, forall a. Semigroup (f a), Representational f) => JSONParser f
     f a ->
     f a
   addFormat _ a = a
+
+  -- | Annotate an array parser as having unique items (used for documentation).
+  addUniqueItems ::
+    f a ->
+    f a
+  addUniqueItems = id
+  {-# INLINE addUniqueItems #-}
+
+  -- | Annotate an array parser with a minimum item count (used for documentation).
+  addMinItems ::
+    Integer ->
+    f a ->
+    f a
+  addMinItems _ = id
+  {-# INLINE addMinItems #-}
 
 -- | A class to provide the canonical way to parse a JSON.
 -- This class uses finally tagless tyle to keep the instructions for parsing abstract.
@@ -274,17 +305,152 @@ instance FromJSON Double where
   fromJSON = parseDouble
   {-# INLINE fromJSON #-}
 
+instance FromJSON I.Int8 where
+  fromJSON = parseBoundedInteger
+  {-# INLINE fromJSON #-}
+
+instance FromJSON I.Int16 where
+  fromJSON = parseBoundedInteger
+  {-# INLINE fromJSON #-}
+
 instance FromJSON I.Int32 where
-  fromJSON = addFormat "int32" $ fromInteger <$> parseInteger
+  fromJSON = addFormat "int32" parseBoundedInteger
+  {-# INLINE fromJSON #-}
 
 instance FromJSON I.Int64 where
-  fromJSON = addFormat "int64" $ fromInteger <$> parseInteger
+  fromJSON = addFormat "int64" parseBoundedInteger
+  {-# INLINE fromJSON #-}
+
+instance FromJSON Word where
+  fromJSON = parseBoundedInteger
+  {-# INLINE fromJSON #-}
+
+instance FromJSON W.Word8 where
+  fromJSON = parseBoundedInteger
+  {-# INLINE fromJSON #-}
+
+instance FromJSON W.Word16 where
+  fromJSON = parseBoundedInteger
+  {-# INLINE fromJSON #-}
+
+instance FromJSON W.Word32 where
+  fromJSON = parseBoundedInteger
+  {-# INLINE fromJSON #-}
+
+instance FromJSON W.Word64 where
+  fromJSON = parseBoundedInteger
+  {-# INLINE fromJSON #-}
 
 instance FromJSON Integer where
   fromJSON = parseInteger
 
 instance FromJSON Scientific where
   fromJSON = parseNumber
+
+instance (FromJSON a, FromJSON b) => FromJSON (a, b) where
+  fromJSON = parseTuple $ (,) <$> consumeItem <*> consumeItem
+  {-# INLINE fromJSON #-}
+
+instance (FromJSON a, FromJSON b, FromJSON c) => FromJSON (a, b, c) where
+  fromJSON = parseTuple $ (,,) <$> consumeItem <*> consumeItem <*> consumeItem
+  {-# INLINE fromJSON #-}
+
+instance (FromJSON a, FromJSON b, FromJSON c, FromJSON d) => FromJSON (a, b, c, d) where
+  fromJSON = parseTuple $ (,,,) <$> consumeItem <*> consumeItem <*> consumeItem <*> consumeItem
+  {-# INLINE fromJSON #-}
+
+instance (FromJSON a, FromJSON b, FromJSON c, FromJSON d, FromJSON e) => FromJSON (a, b, c, d, e) where
+  fromJSON = parseTuple $ (,,,,) <$> consumeItem <*> consumeItem <*> consumeItem <*> consumeItem <*> consumeItem
+  {-# INLINE fromJSON #-}
+
+parseUUIDText :: T.Text -> Either T.Text UUID
+parseUUIDText t = case UUID.fromText t of
+  Just u -> Right u
+  Nothing -> Left ("Invalid UUID: " <> t)
+{-# INLINE parseUUIDText #-}
+
+instance FromJSON UUID where
+  fromJSON = addFormat "uuid" $ validateJSON (parseUUIDText <$> parseText)
+  {-# INLINE fromJSON #-}
+
+parseUTCTimeRFC3339 :: T.Text -> Either T.Text UTCTime
+parseUTCTimeRFC3339 input =
+  case parseBody input of
+    Just t -> Right t
+    Nothing -> Left ("Invalid RFC 3339 UTCTime: " <> input)
+  where
+    parseBody s0 = do
+      (year, s1) <- parseDigits 4 s0
+      s2 <- T.stripPrefix "-" s1
+      (month, s3) <- parseDigits 2 s2
+      s4 <- T.stripPrefix "-" s3
+      (dayNum, s5) <- parseDigits 2 s4
+      day <- fromGregorianValid (toInteger year) month dayNum
+      (sep, s6) <- T.uncons s5
+      if sep == 'T' || sep == 't' then pure () else Nothing
+      (hh, s7) <- parseDigits 2 s6
+      s8 <- T.stripPrefix ":" s7
+      (mm, s9) <- parseDigits 2 s8
+      s10 <- T.stripPrefix ":" s9
+      (ss, s11) <- parseDigits 2 s10
+      if hh <= 23 && mm <= 59 && ss <= 60 then pure () else Nothing
+      (picos, s12) <- case T.uncons s11 of
+        Just ('.', fracRest) -> do
+          let (fracDigits, afterFrac) = T.span isAsciiDigit fracRest
+          if T.null fracDigits
+            then Nothing
+            else pure (parseFractionPicos fracDigits, afterFrac)
+        _ -> pure (0, s11)
+      tzMins <- parseTZ s12
+      if tzMins == 0
+        then
+          if ss == 60 && (hh /= 23 || mm /= 59)
+            then Nothing
+            else
+              let secsTotal = toInteger (hh * 3600 + mm * 60 + ss)
+                  dt = picosecondsToDiffTime (secsTotal * 1000000000000 + picos)
+               in pure (UTCTime day dt)
+        else do
+          let picoSec = fromIntegral ss + fromRational (picos Ratio.% 1000000000000)
+          tod <- makeTimeOfDayValid hh mm picoSec
+          pure (localTimeToUTC (minutesToTimeZone tzMins) (LocalTime day tod))
+
+    isAsciiDigit c = c >= '0' && c <= '9'
+
+    parseDigits n t
+      | T.length prefix == n && T.all isAsciiDigit prefix =
+          Just (T.foldl' (\acc c -> acc * 10 + (fromEnum c - fromEnum '0')) 0 prefix, rest)
+      | otherwise = Nothing
+      where
+        (prefix, rest) = T.splitAt n t
+
+    parseFractionPicos :: T.Text -> Integer
+    parseFractionPicos ds =
+      let top12 = T.take 12 ds
+          len = T.length top12
+          val = T.foldl' (\acc c -> acc * 10 + toInteger (fromEnum c - fromEnum '0')) 0 top12
+       in val * (10 ^ (12 - len))
+
+    parseTZ t = case T.uncons t of
+      Just ('Z', rest) | T.null rest -> Just 0
+      Just ('z', rest) | T.null rest -> Just 0
+      Just (sign, rest)
+        | sign == '+' || sign == '-' -> do
+            (tzh, rest1) <- parseDigits 2 rest
+            (tzm, rest2) <- case T.uncons rest1 of
+              Nothing -> Just (0, rest1)
+              Just (':', r) -> parseDigits 2 r
+              _ -> parseDigits 2 rest1
+            if T.null rest2 && tzh <= 23 && tzm <= 59
+              then
+                let total = tzh * 60 + tzm
+                 in Just (if sign == '+' then total else negate total)
+              else Nothing
+      _ -> Nothing
+
+instance FromJSON UTCTime where
+  fromJSON = addFormat "date-time" $ validateJSON (parseUTCTimeRFC3339 <$> parseText)
+  {-# INLINE fromJSON #-}
 
 instance forall a. (Integral a, FromJSON a) => FromJSON (Ratio.Ratio a) where
   fromJSON =
@@ -415,6 +581,14 @@ instance FromJSONKey W.Word32 where
 instance FromJSONKey W.Word64 where
   fromJSONKey = parseBoundedUnsigned
 
+instance FromJSONKey UUID where
+  fromJSONKey = parseUUIDText
+  {-# INLINE fromJSONKey #-}
+
+instance FromJSONKey UTCTime where
+  fromJSONKey = parseUTCTimeRFC3339
+  {-# INLINE fromJSONKey #-}
+
 instance (FromJSONKey a) => FromJSONKey (Identity a) where
   fromJSONKey = fmap Identity . fromJSONKey
   {-# INLINE fromJSONKey #-}
@@ -453,7 +627,7 @@ instance (FromJSONKey a) => FromJSONKey (Semigroup.Last a) where
 
 -- containers package
 instance (FromJSON a, Ord a) => FromJSON (Set.Set a) where
-  fromJSON = Set.fromList <$> fromJSON
+  fromJSON = addUniqueItems (Set.fromList <$> parseArray)
 
 instance (FromJSONKey k, Ord k, FromJSON a) => FromJSON (Map.Map k a) where
   fromJSON = validateJSON $ fmap parseEntries (parseDictionary fromJSON)
@@ -466,7 +640,7 @@ instance (FromJSON a) => FromJSON (IntMap.IntMap a) where
       parseEntries = fmap IntMap.fromList . traverse (\(k, v) -> (\k' -> (k', v)) <$> fromJSONKey k)
 
 instance (FromJSON a) => FromJSON (NE.NonEmpty a) where
-  fromJSON = validateJSON $ fmap toNonEmpty parseArray
+  fromJSON = addMinItems 1 $ validateJSON $ fmap toNonEmpty parseArray
     where
       toNonEmpty a = case NE.nonEmpty a of
         Nothing -> Left "Empty list"
@@ -476,14 +650,16 @@ data FromJSONOptions = FromJSONOptions
   { fromJSONEncodeSums :: SumTypeEncoding,
     fromJSONBaseName :: String,
     convertEnum :: String -> String,
-    fromJSONOmitNothingFields :: Bool
+    fromJSONOmitNothingFields :: Bool,
+    fromJSONFieldLabelModifier :: String -> String,
+    fromJSONConstructorTagModifier :: String -> String
   }
   deriving (Generic)
 
 defaultOptions :: FromJSONOptions
-defaultOptions = FromJSONOptions TagInField "" id True
+defaultOptions = FromJSONOptions TagInField "" id True id id
 
-class SpecifiesFromJSONOptions (a :: [*]) where
+class SpecifiesFromJSONOptions (a :: [Type]) where
   specifiedFromJSONOptions :: FromJSONOptions
 
 instance SpecifiesFromJSONOptions '[] where
@@ -501,6 +677,22 @@ instance
   where
   specifiedFromJSONOptions =
     (specifiedFromJSONOptions @xs) {fromJSONOmitNothingFields = False}
+
+instance
+  (StringModifier mod, SpecifiesFromJSONOptions xs) =>
+  SpecifiesFromJSONOptions (FieldLabelModifier mod ': xs)
+  where
+  specifiedFromJSONOptions =
+    let rest = specifiedFromJSONOptions @xs
+     in rest {fromJSONFieldLabelModifier = fromJSONFieldLabelModifier rest . modifyString (Proxy @mod)}
+
+instance
+  (StringModifier mod, SpecifiesFromJSONOptions xs) =>
+  SpecifiesFromJSONOptions (ConstructorTagModifier mod ': xs)
+  where
+  specifiedFromJSONOptions =
+    let rest = specifiedFromJSONOptions @xs
+     in rest {fromJSONConstructorTagModifier = fromJSONConstructorTagModifier rest . modifyString (Proxy @mod)}
 
 addName :: String -> FromJSONOptions -> FromJSONOptions
 addName s d = d {fromJSONBaseName = fromJSONBaseName d <> s}
@@ -560,13 +752,13 @@ instance {-# OVERLAPPABLE #-} (GFromJSON (C1 t f), Constructor t) => GFromJSON (
       field =
         parseObject $
           parseFieldWith name (gFromJSON opts)
-      name = T.pack $ conName (undefined :: C1 t f a)
+      name = T.pack $ fromJSONConstructorTagModifier opts $ conName (undefined :: C1 t f a)
       objName = T.pack (fromJSONBaseName opts <> ".") <> name
 
 instance {-# OVERLAPPABLE #-} (KnownSymbol connName) => GFromJSON (C1 (MetaCons connName dontCare 'False) U1) where
-  gFromJSON _ = M1 U1 <$ parseTextConstant constName
+  gFromJSON opts = M1 U1 <$ parseTextConstant constName
     where
-      constName = T.pack (symbolVal $ Proxy @connName)
+      constName = T.pack $ fromJSONConstructorTagModifier opts $ convertEnum opts (symbolVal $ Proxy @connName)
 
 instance {-# OVERLAPS #-} (KnownSymbol connName) => GFromJSON (PartOfSum (C1 (MetaCons connName dontCare 'False) U1)) where
   gFromJSON opts = MkPartOfSum <$> gFromJSON opts
@@ -590,7 +782,7 @@ instance GFromJSONObject U1 where
 
 instance {-# OVERLAPPABLE #-} (FromJSON c, Selector t) => GFromJSONObject (S1 t (K1 v c)) where
   gFromJSONObject o =
-    M1 . K1 <$> parseField (T.pack $ selName v)
+    M1 . K1 <$> parseField (T.pack $ fromJSONFieldLabelModifier o $ selName v)
     where
       v :: M1 S t f a
       v = undefined
@@ -602,7 +794,7 @@ instance {-# OVERLAPS #-} (FromJSON c, Selector t) => GFromJSONObject (S1 t (K1 
       parse
         | fromJSONOmitNothingFields o = parseFieldWithDefault field ((Just <$> fromJSON) <> (parseNull $> Nothing)) Nothing
         | otherwise = parseField field
-      field = T.pack $ selName v
+      field = T.pack $ fromJSONFieldLabelModifier o $ selName v
       v :: M1 S t f a
       v = undefined
 
