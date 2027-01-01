@@ -62,7 +62,17 @@ ensureRootDef :: Text -> ZodSchema -> (Text, Map Text ZodExpr)
 ensureRootDef fallback (ZodSchema mName rootExpr defs) = case mName of
   Just n | Map.member n defs -> (n, defs)
   Just n -> (n, Map.insert n rootExpr defs)
-  Nothing -> (fallback, Map.insert fallback rootExpr defs)
+  Nothing ->
+    let fresh = pickFresh fallback defs
+     in (fresh, Map.insert fresh rootExpr defs)
+  where
+    pickFresh base m
+      | not (Map.member base m) = base
+      | otherwise = go (2 :: Int)
+      where
+        go i =
+          let cand = base <> T.pack (show i)
+           in if Map.member cand m then go (i + 1) else cand
 
 reachableZodDefs :: Text -> Map Text ZodExpr -> Map Text ZodExpr
 reachableZodDefs root defs =

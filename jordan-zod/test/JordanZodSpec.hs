@@ -111,6 +111,16 @@ main = hspec $ do
           rendered = renderZodSchema (fromJordanSchema cyclicTuple)
       rendered `shouldSatisfy` T.isInfixOf "z.lazy(() => LoopSchema)"
 
+    it "does not overwrite an existing definition matching the fallback root name" $ do
+      let s =
+            JordanSchema
+              Nothing
+              (JordanArray (JordanRef "Root") Nothing False)
+              (Map.singleton "Root" JordanString)
+          rendered = renderZodSchema (fromJordanSchema s)
+      rendered `shouldSatisfy` T.isInfixOf "export const RootSchema = z.string();"
+      rendered `shouldSatisfy` T.isInfixOf "export const Root2Schema = z.array(RootSchema);"
+
   describe "directional and parity-checked bidirectional helpers" $ do
     it "succeeds with renderBidirectional for matching types and fails for mismatched types" $ do
       case renderBidirectional (Proxy @Profile) of
