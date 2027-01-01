@@ -199,6 +199,8 @@ spec = describe "Standard FromJSON / ToJSON instances" $ do
       parseAll "\"2026-01-15t12:34:56z\"" expected
       parseAll "\"2026-01-01T01:00:00+02:00\"" (UTCTime (fromGregorian 2025 12 31) (23 * 3600))
       parseAll "\"2026-01-15T23:59:60Z\"" (UTCTime (fromGregorian 2026 1 15) 86400)
+      parseAll "\"2026-01-15T18:59:60-05:00\"" (UTCTime (fromGregorian 2026 1 15) 86400)
+      parseAll "\"2026-01-16T00:59:60+01:00\"" (UTCTime (fromGregorian 2026 1 15) 86400)
 
     it "rejects invalid timestamps, missing timezones, and bad dates" $ do
       rejectAll @UTCTime "\"not-a-timestamp\""
@@ -208,6 +210,8 @@ spec = describe "Standard FromJSON / ToJSON instances" $ do
       rejectAll @UTCTime "\"2026-01-15T12:60:00Z\""
       rejectAll @UTCTime "\"2026-01-15T12:34:56.Z\""
       rejectAll @UTCTime "\"2026-01-15T12:00:60Z\""
+      rejectAll @UTCTime "\"2026-01-15T12:00:60+01:00\""
+      rejectAll @UTCTime "\"2026-01-15T23:59:60+01:00\""
       rejectAll @UTCTime "\"2026-01-15T12:34:56Zextra\""
       rejectAll @(Map.Map UTCTime Int) "{\"bad-time\": 1}"
 

@@ -42,9 +42,8 @@ import qualified Data.Set as Set
 import qualified Data.Text as T
 import qualified Data.Text.Lazy as LT
 import qualified Data.Text.Read as TR
-import Data.Time.Calendar (fromGregorianValid)
+import Data.Time.Calendar (addDays, fromGregorianValid)
 import Data.Time.Clock (UTCTime (..), picosecondsToDiffTime)
-import Data.Time.LocalTime (LocalTime (..), localTimeToUTC, makeTimeOfDayValid, minutesToTimeZone)
 import Data.Typeable
 import Data.UUID.Types (UUID)
 import qualified Data.UUID.Types as UUID
@@ -402,18 +401,15 @@ parseUTCTimeRFC3339 input =
             else pure (parseFractionPicos fracDigits, afterFrac)
         _ -> pure (0, s11)
       tzMins <- parseTZ s12
-      if tzMins == 0
-        then
-          if ss == 60 && (hh /= 23 || mm /= 59)
-            then Nothing
-            else
-              let secsTotal = toInteger (hh * 3600 + mm * 60 + ss)
-                  dt = picosecondsToDiffTime (secsTotal * 1000000000000 + picos)
-               in pure (UTCTime day dt)
-        else do
-          let picoSec = fromIntegral ss + fromRational (picos Ratio.% 1000000000000)
-          tod <- makeTimeOfDayValid hh mm picoSec
-          pure (localTimeToUTC (minutesToTimeZone tzMins) (LocalTime day tod))
+      let localMins = hh * 60 + mm
+          (dayDelta, utcMins) = divMod (localMins - tzMins) 1440
+          utcDay = addDays (toInteger dayDelta) day
+      if ss == 60 && utcMins /= 1439
+        then Nothing
+        else
+          let secsTotal = toInteger (utcMins * 60 + ss)
+              dt = picosecondsToDiffTime (secsTotal * 1000000000000 + picos)
+           in pure (UTCTime utcDay dt)
 
     isAsciiDigit c = c >= '0' && c <= '9'
 
