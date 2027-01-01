@@ -576,7 +576,9 @@ checkSchemas = checkSchemasWith defaultParityOptions
 checkSchemasWith :: ParityOptions -> JordanSchema -> JordanSchema -> Either [SchemaDiff] JordanSchema
 checkSchemasWith opts fromS toS =
   let initSeen = case (schemaName fromS, schemaName toS) of
-        (Just n1, Just n2) -> Set.singleton (JordanRef n1, JordanRef n2)
+        (Just n1, Just n2)
+          | schemaRoot fromS /= JordanRef n1 && schemaRoot toS /= JordanRef n2 ->
+              Set.singleton (JordanRef n1, JordanRef n2)
         _ -> Set.empty
    in case compareNodes opts (schemaDefs fromS) (schemaDefs toS) initSeen [] (schemaRoot fromS) (schemaRoot toS) of
         [] -> Right fromS

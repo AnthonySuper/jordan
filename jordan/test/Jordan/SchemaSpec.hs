@@ -478,6 +478,11 @@ spec = describe "Jordan.Schema" $ do
       checkSchemas recArr finArr `shouldSatisfy` isLeft
       checkSchemas finArr recArr `shouldSatisfy` isLeft
 
+    it "compares definitions when both roots are self-referential JordanRef nodes" $ do
+      let s1 = JordanSchema (Just "A") (JordanRef "A") (Map.singleton "A" JordanString)
+          s2 = JordanSchema (Just "A") (JordanRef "A") (Map.singleton "A" JordanInt)
+      checkSchemas s1 s2 `shouldSatisfy` isLeft
+
   describe "QuickCheck properties" $ do
     it "checkSchemas is reflexive on arbitrary schemas" $
       property $
