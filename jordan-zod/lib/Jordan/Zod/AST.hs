@@ -9,11 +9,14 @@ module Jordan.Zod.AST
     ZodField (..),
     ZodExpr (..),
     ZodSchema (..),
+    ZodBundle (..),
     ZodDecl (..),
     ZodModule (..),
     fromJordanSchema,
     translateTypeDef,
     zodExprRefs,
+    zodSchema,
+    zodNamedSchema,
   )
 where
 
@@ -86,6 +89,33 @@ data ZodSchema = ZodSchema
     zodSchemaDefs :: Map Text ZodExpr
   }
   deriving (Show, Eq, Ord, Generic)
+
+data ZodBundle = ZodBundle
+  { zodBundleRoots :: Set Text,
+    zodBundleUnnamedRoots :: [ZodExpr],
+    zodBundleDefs :: Map Text ZodExpr
+  }
+  deriving (Show, Eq, Ord, Generic)
+
+instance Semigroup ZodBundle where
+  ZodBundle r1 u1 d1 <> ZodBundle r2 u2 d2 =
+    ZodBundle (Set.union r1 r2) (u1 <> u2) (Map.union d1 d2)
+
+instance Monoid ZodBundle where
+  mempty = ZodBundle Set.empty [] Map.empty
+
+zodSchema :: ZodSchema -> ZodBundle
+zodSchema (ZodSchema mName rootExpr defs) = case mName of
+  Just n ->
+    let defs' = if Map.member n defs then defs else Map.insert n rootExpr defs
+     in ZodBundle (Set.singleton n) [] defs'
+  Nothing ->
+    ZodBundle Set.empty [rootExpr] defs
+
+zodNamedSchema :: Text -> ZodSchema -> ZodBundle
+zodNamedSchema name (ZodSchema _ rootExpr defs) =
+  let defs' = if Map.member name defs then defs else Map.insert name rootExpr defs
+   in ZodBundle (Set.singleton name) [] defs'
 
 data ZodDecl = ZodDecl
   { zodDeclRawName :: Text,

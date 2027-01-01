@@ -3,6 +3,7 @@
 
 module Main where
 
+import Control.Exception (bracket)
 import Data.Int (Int32, Int64)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map.Strict as Map
@@ -11,11 +12,14 @@ import Data.Scientific (Scientific)
 import Data.Set (Set)
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Text.IO as TIO
 import Data.Time.Clock (UTCTime)
 import Data.UUID.Types (UUID)
 import Jordan.Schema (JordanSchema (..), TypeDefinition (..))
 import Jordan.Zod
 import Jordan.Zod.SpecDefs
+import System.Directory (getTemporaryDirectory, removeFile)
+import System.IO (hClose, openTempFile)
 import Test.Hspec
 
 main :: IO ()
@@ -143,3 +147,120 @@ main = hspec $ do
       case bidirectionalZodWith strictParityOptions (Proxy @Profile) of
         Left _ -> pure ()
         Right _ -> expectationFailure "Expected strictParityOptions to reject OmitNothingFields optional-null asymmetry"
+
+  describe "ZodBundle multi-root composition" $ do
+    it "combines multiple roots via <> with deduplicated shared definitions in topological order" $ do
+      let bundle =
+            zodFromJSON (Proxy @PlayerLobby)
+              <> zodFromJSON (Proxy @MatchResult)
+              <> mempty
+          rendered = renderZodBundle bundle
+          countOccurrences needle hay = length (T.breakOnAll needle hay)
+      countOccurrences "export const PlayerIdSchema =" rendered `shouldBe` 1
+      countOccurrences "export const StatusSchema =" rendered `shouldBe` 1
+      countOccurrences "export const ScoreSchema =" rendered `shouldBe` 1
+      countOccurrences "export const IsReadySchema =" rendered `shouldBe` 1
+      countOccurrences "export const PlayerLobbySchema =" rendered `shouldBe` 1
+      countOccurrences "export const MatchResultSchema =" rendered `shouldBe` 1
+      let posOf needle = T.length (fst (T.breakOn needle rendered))
+      (posOf "export const PlayerIdSchema" < posOf "export const PlayerLobbySchema") `shouldBe` True
+      (posOf "export const PlayerIdSchema" < posOf "export const MatchResultSchema") `shouldBe` True
+      (posOf "export const StatusSchema" < posOf "export const PlayerLobbySchema") `shouldBe` True
+      (posOf "export const StatusSchema" < posOf "export const MatchResultSchema") `shouldBe` True
+      (posOf "export const ScoreSchema" < posOf "export const MatchResultSchema") `shouldBe` True
+      (posOf "export const IsReadySchema" < posOf "export const MatchResultSchema") `shouldBe` True
+
+    it "handles empty bundles and ToJSON bundles" $ do
+      renderZodBundle mempty `shouldBe` "import { z } from \"zod\";\n"
+      renderZodBundleWith defaultRenderOptions {renderImportLine = False} mempty `shouldBe` ""
+      let toBundle = zodToJSON (Proxy @PlayerLobby) <> zodToJSON (Proxy @MatchResult)
+      renderZodBundle toBundle `shouldBe` renderZodBundle (zodFromJSON (Proxy @PlayerLobby) <> zodFromJSON (Proxy @MatchResult))
+
+    it "assigns fresh fallback names to multiple unnamed root schemas and supports explicit naming" $ do
+      let unnamed = zodFromJSON (Proxy @Text) <> zodFromJSON (Proxy @Int)
+          renderedUnnamed = renderZodBundle unnamed
+      renderedUnnamed `shouldSatisfy` T.isInfixOf "export const RootSchema = z.string();"
+      renderedUnnamed `shouldSatisfy` T.isInfixOf "export const Root2Schema = z.int();"
+
+      let named =
+            zodNamedFromJSON "Username" (Proxy @Text)
+              <> zodNamedToJSON "MaxRetries" (Proxy @Int)
+          renderedNamed = renderZodBundle named
+      renderedNamed `shouldSatisfy` T.isInfixOf "export const UsernameSchema = z.string();"
+      renderedNamed `shouldSatisfy` T.isInfixOf "export const MaxRetriesSchema = z.int();"
+
+    it "accumulates all SchemaDiffs across <> in ZodBundleResult" $ do
+      let okResult =
+            zodBidirectional (Proxy @PlayerLobby)
+              <> zodBidirectional (Proxy @MatchResult)
+              <> zodBundleOk (zodFromJSON (Proxy @ProtocolMsg))
+      case renderZodBundleResult okResult of
+        Right ts -> do
+          ts `shouldSatisfy` T.isInfixOf "export const PlayerLobbySchema ="
+          ts `shouldSatisfy` T.isInfixOf "export const MatchResultSchema ="
+          ts `shouldSatisfy` T.isInfixOf "export const ProtocolMsgSchema ="
+        Left diffs -> expectationFailure (T.unpack (renderSchemaDiffs diffs))
+
+      let failingResult =
+            zodBidirectional (Proxy @BrokenRec)
+              <> zodBidirectional (Proxy @PlayerLobby)
+              <> zodBidirectional (Proxy @BrokenRec2)
+      case unZodBundleResult failingResult of
+        Left diffs -> length diffs `shouldBe` 2
+        Right _ -> expectationFailure "Expected accumulated parity failures from both BrokenRec and BrokenRec2"
+
+      case unZodBundleResult (zodBidirectionalWith strictParityOptions (Proxy @Profile)) of
+        Left _ -> pure ()
+        Right _ -> expectationFailure "Expected strictParityOptions failure"
+
+    it "writes rendered bundles to disk with writeZodBundle" $ do
+      let bundle = zodFromJSON (Proxy @PlayerLobby) <> zodFromJSON (Proxy @Status)
+      tmpDir <- getTemporaryDirectory
+      bracket
+        ( do
+            (path, h) <- openTempFile tmpDir "jordan-zod-bundle.ts"
+            hClose h
+            pure path
+        )
+        removeFile
+        $ \path -> do
+          writeZodBundle path bundle
+          written <- TIO.readFile path
+          written `shouldBe` renderZodBundle bundle
+
+  describe "branded named primitives and UUID style options" $ do
+    it "brands named primitive definitions when renderBrandNamedPrimitives is True and leaves compound types unbranded" $ do
+      let bundle =
+            zodFromJSON (Proxy @MatchResult)
+              <> zodFromJSON (Proxy @ProtocolMsg)
+              <> zodNamedFromJSON "IntList" (Proxy @[Int])
+          defaultRendered = renderZodBundle bundle
+      defaultRendered `shouldNotSatisfy` T.isInfixOf ".brand<"
+
+      let brandOpts = defaultRenderOptions {renderBrandNamedPrimitives = True}
+          branded = renderZodBundleWith brandOpts bundle
+      branded `shouldSatisfy` T.isInfixOf "export const PlayerIdSchema = z.uuid().brand<\"PlayerId\">();"
+      branded `shouldSatisfy` T.isInfixOf "export const ScoreSchema = z.int().brand<\"Score\">();"
+      branded `shouldSatisfy` T.isInfixOf "export const IsReadySchema = z.boolean().brand<\"IsReady\">();"
+      -- Non-primitives (enums, objects, discriminated unions, arrays) are not branded
+      branded `shouldNotSatisfy` T.isInfixOf ".brand<\"Status\">"
+      branded `shouldNotSatisfy` T.isInfixOf ".brand<\"MatchResult\">"
+      branded `shouldNotSatisfy` T.isInfixOf ".brand<\"ProtocolMsg\">"
+      branded `shouldNotSatisfy` T.isInfixOf ".brand<\"IntList\">"
+
+      let noSuffixOpts = brandOpts {renderSchemaSuffix = ""}
+          noSuffix = renderZodSchemaWith noSuffixOpts (fromJSONZod (Proxy @PlayerId))
+      noSuffix `shouldSatisfy` T.isInfixOf "export const PlayerId = z.uuid().brand<\"PlayerId\">();"
+
+    it "supports ZodGuid vs ZodUuid in renderUuidStyle" $ do
+      let guidOpts = defaultRenderOptions {renderUuidStyle = ZodGuid}
+      renderZodExpr (zodSchemaRoot (fromJSONZod (Proxy @UUID))) `shouldBe` "z.uuid()"
+      renderZodExprWith guidOpts (zodSchemaRoot (fromJSONZod (Proxy @UUID))) `shouldBe` "z.guid()"
+
+      let guidEvent = renderZodSchemaWith guidOpts (fromJSONZod (Proxy @DescribedEvent))
+      guidEvent `shouldSatisfy` T.isInfixOf "\"event-id\": z.guid().describe(\"Event identifier\"),"
+      guidEvent `shouldNotSatisfy` T.isInfixOf "z.uuid()"
+
+      let guidBrandedOpts = guidOpts {renderBrandNamedPrimitives = True}
+          guidPlayerId = renderZodSchemaWith guidBrandedOpts (fromJSONZod (Proxy @PlayerId))
+      guidPlayerId `shouldSatisfy` T.isInfixOf "export const PlayerIdSchema = z.guid().brand<\"PlayerId\">();"
