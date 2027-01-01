@@ -1,0 +1,45 @@
+cabal-version:      3.0
+name:               jordan-zod
+version:            0.2.0.0
+synopsis:           Zod v4 TypeScript schema generation for Jordan
+description:
+  Translates Jordan's core schema IR ('Jordan.Schema') into clean Zod v4
+  TypeScript schemas, with support for discriminated unions, recursive object
+  getters, format helpers, and bidirectional FromJSON/ToJSON parity checking.
+license:            MIT
+license-file:       LICENSE
+author:             Anthony Super
+maintainer:         anthony@noided.media
+category:           Codec
+extra-source-files: CHANGELOG.md
+
+common build-deps
+  build-depends:
+      base >= 4.14.1 && <4.23
+    , containers >= 0.6.2 && <0.9
+    , jordan >= 0.2.0.0 && <0.3
+    , text >= 1.2.4 && <2.2
+
+library
+    import: build-deps
+    exposed-modules:
+        Jordan.Zod
+      , Jordan.Zod.AST
+      , Jordan.Zod.Render
+    hs-source-dirs:   lib
+    default-language: Haskell2010
+
+test-suite jordan-zod-test
+    import: build-deps
+    build-depends:
+        hspec
+      , jordan-zod
+      , scientific
+      , time
+      , uuid-types
+    default-language: Haskell2010
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   test
+    main-is:          JordanZodSpec.hs
+    other-modules:
+        Jordan.Zod.SpecDefs

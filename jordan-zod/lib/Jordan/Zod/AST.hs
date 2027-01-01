@@ -1,0 +1,194 @@
+{-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | Zod v4 AST and pure translator from 'Jordan.Schema.JordanSchema'.
+module Jordan.Zod.AST
+  ( ZodNumberKind (..),
+    ZodStringFormat (..),
+    ZodField (..),
+    ZodExpr (..),
+    ZodSchema (..),
+    ZodDecl (..),
+    ZodModule (..),
+    fromJordanSchema,
+    translateTypeDef,
+    zodExprRefs,
+  )
+where
+
+import Data.List (nub)
+import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
+import Data.Set (Set)
+import qualified Data.Set as Set
+import Data.Text (Text)
+import GHC.Generics (Generic)
+import Jordan.Schema
+  ( DiscriminatorInfo (..),
+    JordanSchema (..),
+    SchemaField (..),
+    TypeDefinition (..),
+    collapseStringEnum,
+    inferDiscriminator,
+    splitNullable,
+  )
+
+data ZodNumberKind
+  = ZFloat
+  | ZInt
+  | ZInt32
+  deriving (Show, Eq, Ord, Generic)
+
+data ZodStringFormat
+  = ZUUID
+  | ZDateTime
+  | ZDate
+  | ZTime
+  | ZEmail
+  | ZUrl
+  | ZIPv4
+  | ZIPv6
+  deriving (Show, Eq, Ord, Generic)
+
+data ZodField = ZodField
+  { zFieldExpr :: ZodExpr,
+    zFieldOptional :: Bool,
+    zFieldDescription :: Maybe Text
+  }
+  deriving (Show, Eq, Ord, Generic)
+
+data ZodExpr
+  = ZString (Maybe ZodStringFormat)
+  | ZNumber ZodNumberKind
+  | ZBoolean
+  | ZNull
+  | ZNever
+  | ZLiteral Text
+  | ZEnum [Text]
+  | ZArray
+      { zArrayItem :: ZodExpr,
+        zArrayMinItems :: Maybe Integer,
+        zArrayUniqueItems :: Bool
+      }
+  | ZTuple [ZodExpr]
+  | ZRecord ZodExpr
+  | ZObject (Map Text ZodField)
+  | ZUnion [ZodExpr]
+  | ZDiscriminatedUnion Text [ZodExpr]
+  | ZNullable ZodExpr
+  | ZRef Text
+  deriving (Show, Eq, Ord, Generic)
+
+data ZodSchema = ZodSchema
+  { zodSchemaName :: Maybe Text,
+    zodSchemaRoot :: ZodExpr,
+    zodSchemaDefs :: Map Text ZodExpr
+  }
+  deriving (Show, Eq, Ord, Generic)
+
+data ZodDecl = ZodDecl
+  { zodDeclRawName :: Text,
+    zodDeclTypeName :: Text,
+    zodDeclSchemaName :: Text,
+    zodDeclExpr :: ZodExpr,
+    zodDeclCyclicPeers :: Set Text,
+    zodDeclDeclaredBefore :: Set Text
+  }
+  deriving (Show, Eq, Ord, Generic)
+
+newtype ZodModule = ZodModule
+  { zodModuleDecls :: [ZodDecl]
+  }
+  deriving (Show, Eq, Ord, Generic)
+
+-- | Translate a 'JordanSchema' into a 'ZodSchema'.
+fromJordanSchema :: JordanSchema -> ZodSchema
+fromJordanSchema (JordanSchema mName root defs) =
+  ZodSchema
+    { zodSchemaName = mName,
+      zodSchemaRoot = translateTypeDef defs root,
+      zodSchemaDefs = Map.map (translateTypeDef defs) defs
+    }
+
+-- | Translate a single 'TypeDefinition' using the schema's definition map for
+-- discriminator inference.
+translateTypeDef :: Map Text TypeDefinition -> TypeDefinition -> ZodExpr
+translateTypeDef defs = go
+  where
+    go = \case
+      JordanString -> ZString Nothing
+      JordanNum -> ZNumber ZFloat
+      JordanInt -> ZNumber ZInt
+      JordanBool -> ZBoolean
+      JordanNull -> ZNull
+      JordanEmpty -> ZNever
+      JordanLiteral t -> ZLiteral t
+      JordanRef r -> ZRef r
+      JordanDictionary v -> ZRecord (go v)
+      JordanArray item minI uniq -> ZArray (go item) minI uniq
+      JordanTuple items -> ZTuple (map go items)
+      JordanObject fields ->
+        ZObject $
+          Map.map
+            (\(SchemaField ty req desc) -> ZodField (go ty) (not req) desc)
+            fields
+      JordanFormatted fmt inner -> translateFormatted fmt inner
+      JordanOneOf branches -> translateOneOf branches
+
+    translateFormatted fmt inner = case (fmt, inner) of
+      ("uuid", JordanString) -> ZString (Just ZUUID)
+      ("date-time", JordanString) -> ZString (Just ZDateTime)
+      ("date", JordanString) -> ZString (Just ZDate)
+      ("time", JordanString) -> ZString (Just ZTime)
+      ("email", JordanString) -> ZString (Just ZEmail)
+      ("uri", JordanString) -> ZString (Just ZUrl)
+      ("url", JordanString) -> ZString (Just ZUrl)
+      ("ipv4", JordanString) -> ZString (Just ZIPv4)
+      ("ipv6", JordanString) -> ZString (Just ZIPv6)
+      ("int32", JordanInt) -> ZNumber ZInt32
+      ("int64", JordanInt) -> ZNumber ZInt
+      ("float", JordanNum) -> ZNumber ZFloat
+      ("double", JordanNum) -> ZNumber ZFloat
+      (_, rest) -> go rest
+
+    translateOneOf rawBranches =
+      let flat = filter (/= JordanEmpty) (flattenOneOf rawBranches)
+          (isNull, nonNull) = splitNullable flat
+          wrapNull expr = if isNull then ZNullable expr else expr
+       in case nonNull of
+            [] -> ZNever
+            [single] -> wrapNull (go single)
+            many ->
+              wrapNull $
+                case collapseStringEnum many of
+                  Just [singleLit] -> ZLiteral singleLit
+                  Just lits -> ZEnum lits
+                  Nothing ->
+                    case inferDiscriminator defs many of
+                      Just (DiscriminatorInfo prop mapping) ->
+                        ZDiscriminatedUnion prop (map ZRef (nub (map snd mapping)))
+                      Nothing -> ZUnion (nub (map go many))
+
+    flattenOneOf = concatMap $ \case
+      JordanOneOf xs -> flattenOneOf xs
+      x -> [x]
+
+-- | All raw reference names directly occurring in a 'ZodExpr'.
+zodExprRefs :: ZodExpr -> Set Text
+zodExprRefs = \case
+  ZString _ -> Set.empty
+  ZNumber _ -> Set.empty
+  ZBoolean -> Set.empty
+  ZNull -> Set.empty
+  ZNever -> Set.empty
+  ZLiteral _ -> Set.empty
+  ZEnum _ -> Set.empty
+  ZArray item _ _ -> zodExprRefs item
+  ZTuple items -> Set.unions (map zodExprRefs items)
+  ZRecord v -> zodExprRefs v
+  ZObject fields -> Set.unions (map (zodExprRefs . zFieldExpr) (Map.elems fields))
+  ZUnion bs -> Set.unions (map zodExprRefs bs)
+  ZDiscriminatedUnion _ bs -> Set.unions (map zodExprRefs bs)
+  ZNullable inner -> zodExprRefs inner
+  ZRef r -> Set.singleton r
