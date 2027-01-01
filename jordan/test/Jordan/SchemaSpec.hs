@@ -472,6 +472,12 @@ spec = describe "Jordan.Schema" $ do
 
       checkSchemaParity (Proxy @ReverseNullMismatch) `shouldSatisfy` isLeft
 
+    it "detects deeper mismatches when a recursive ref meets different inline nodes" $ do
+      let recArr = JordanSchema (Just "Rec") (JordanArray (JordanRef "Rec") Nothing False) (Map.singleton "Rec" (JordanArray (JordanRef "Rec") Nothing False))
+          finArr = JordanSchema Nothing (JordanArray (JordanArray JordanString Nothing False) Nothing False) Map.empty
+      checkSchemas recArr finArr `shouldSatisfy` isLeft
+      checkSchemas finArr recArr `shouldSatisfy` isLeft
+
   describe "QuickCheck properties" $ do
     it "checkSchemas is reflexive on arbitrary schemas" $
       property $

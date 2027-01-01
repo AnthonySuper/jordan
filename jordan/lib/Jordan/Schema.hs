@@ -575,10 +575,10 @@ checkSchemas = checkSchemasWith defaultParityOptions
 -- | Like 'checkSchemas', with explicit 'ParityOptions'.
 checkSchemasWith :: ParityOptions -> JordanSchema -> JordanSchema -> Either [SchemaDiff] JordanSchema
 checkSchemasWith opts fromS toS =
-  let initPairs = case (schemaName fromS, schemaName toS) of
-        (Just n1, Just n2) -> Set.singleton (n1, n2)
+  let initSeen = case (schemaName fromS, schemaName toS) of
+        (Just n1, Just n2) -> Set.singleton (JordanRef n1, JordanRef n2)
         _ -> Set.empty
-   in case compareNodes opts (schemaDefs fromS) (schemaDefs toS) initPairs Set.empty Set.empty [] (schemaRoot fromS) (schemaRoot toS) of
+   in case compareNodes opts (schemaDefs fromS) (schemaDefs toS) initSeen [] (schemaRoot fromS) (schemaRoot toS) of
         [] -> Right fromS
         diffs -> Left diffs
 
@@ -586,17 +586,15 @@ compareNodes ::
   ParityOptions ->
   Map Text TypeDefinition ->
   Map Text TypeDefinition ->
-  Set (Text, Text) ->
-  Set Text ->
-  Set Text ->
+  Set (TypeDefinition, TypeDefinition) ->
   DiffPath ->
   TypeDefinition ->
   TypeDefinition ->
   [SchemaDiff]
-compareNodes opts fromDefs toDefs seenPairs seenFrom seenTo path lhs rhs =
+compareNodes opts fromDefs toDefs seen path lhs rhs =
   case (lhs, rhs) of
     (JordanRef r1, JordanRef r2)
-      | Set.member (r1, r2) seenPairs -> []
+      | Set.member (lhs, rhs) seen -> []
       | otherwise ->
           case (Map.lookup r1 fromDefs, Map.lookup r2 toDefs) of
             (Just d1, Just d2) ->
@@ -604,16 +602,14 @@ compareNodes opts fromDefs toDefs seenPairs seenFrom seenTo path lhs rhs =
                 opts
                 fromDefs
                 toDefs
-                (Set.insert (r1, r2) seenPairs)
-                seenFrom
-                seenTo
+                (Set.insert (lhs, rhs) seen)
                 (path <> [StepRef r1])
                 d1
                 d2
             (Nothing, _) -> [SchemaDiff path (MissingDefinition r1)]
             (_, Nothing) -> [SchemaDiff path (MissingDefinition r2)]
     (JordanRef r1, _)
-      | Set.member r1 seenFrom -> []
+      | Set.member (lhs, rhs) seen -> []
       | otherwise ->
           case Map.lookup r1 fromDefs of
             Just d1 ->
@@ -621,15 +617,13 @@ compareNodes opts fromDefs toDefs seenPairs seenFrom seenTo path lhs rhs =
                 opts
                 fromDefs
                 toDefs
-                seenPairs
-                (Set.insert r1 seenFrom)
-                seenTo
+                (Set.insert (lhs, rhs) seen)
                 (path <> [StepRef r1])
                 d1
                 rhs
             Nothing -> [SchemaDiff path (MissingDefinition r1)]
     (_, JordanRef r2)
-      | Set.member r2 seenTo -> []
+      | Set.member (lhs, rhs) seen -> []
       | otherwise ->
           case Map.lookup r2 toDefs of
             Just d2 ->
@@ -637,22 +631,20 @@ compareNodes opts fromDefs toDefs seenPairs seenFrom seenTo path lhs rhs =
                 opts
                 fromDefs
                 toDefs
-                seenPairs
-                seenFrom
-                (Set.insert r2 seenTo)
+                (Set.insert (lhs, rhs) seen)
                 (path <> [StepRef r2])
                 lhs
                 d2
             Nothing -> [SchemaDiff path (MissingDefinition r2)]
     (JordanFormatted f1 inner1, JordanFormatted f2 inner2) ->
       let fmtDiff = [SchemaDiff path (FormatMismatch (Just f1) (Just f2)) | f1 /= f2]
-       in fmtDiff <> compareNodes opts fromDefs toDefs seenPairs seenFrom seenTo (path <> [StepFormat f1]) inner1 inner2
+       in fmtDiff <> compareNodes opts fromDefs toDefs seen (path <> [StepFormat f1]) inner1 inner2
     (JordanFormatted f1 inner1, other) ->
       SchemaDiff path (FormatMismatch (Just f1) Nothing)
-        : compareNodes opts fromDefs toDefs seenPairs seenFrom seenTo (path <> [StepFormat f1]) inner1 other
+        : compareNodes opts fromDefs toDefs seen (path <> [StepFormat f1]) inner1 other
     (other, JordanFormatted f2 inner2) ->
       SchemaDiff path (FormatMismatch Nothing (Just f2))
-        : compareNodes opts fromDefs toDefs seenPairs seenFrom seenTo (path <> [StepFormat f2]) other inner2
+        : compareNodes opts fromDefs toDefs seen (path <> [StepFormat f2]) other inner2
     (JordanString, JordanString) -> []
     (JordanNum, JordanNum) -> []
     (JordanInt, JordanInt) -> []
@@ -663,32 +655,32 @@ compareNodes opts fromDefs toDefs seenPairs seenFrom seenTo path lhs rhs =
       | t1 == t2 -> []
       | otherwise -> [SchemaDiff path (KindMismatch lhs rhs)]
     (JordanObject m1, JordanObject m2) ->
-      compareObjects opts fromDefs toDefs seenPairs seenFrom seenTo path m1 m2
+      compareObjects opts fromDefs toDefs seen path m1 m2
     (JordanDictionary v1, JordanDictionary v2) ->
-      compareNodes opts fromDefs toDefs seenPairs seenFrom seenTo (path <> [StepDictValue]) v1 v2
+      compareNodes opts fromDefs toDefs seen (path <> [StepDictValue]) v1 v2
     (JordanArray i1 min1 u1, JordanArray i2 min2 u2) ->
       let minDiff = [SchemaDiff path (MinItemsMismatch min1 min2) | min1 /= min2]
           uniqDiff = [SchemaDiff path (UniqueItemsMismatch u1 u2) | u1 /= u2]
-          itemDiffs = compareNodes opts fromDefs toDefs seenPairs seenFrom seenTo (path <> [StepArrayItem]) i1 i2
+          itemDiffs = compareNodes opts fromDefs toDefs seen (path <> [StepArrayItem]) i1 i2
        in minDiff <> uniqDiff <> itemDiffs
     (JordanTuple xs, JordanTuple ys) ->
       let lenDiff = [SchemaDiff path (TupleLengthMismatch (length xs) (length ys)) | length xs /= length ys]
           itemDiffs =
             concat
-              [ compareNodes opts fromDefs toDefs seenPairs seenFrom seenTo (path <> [StepTupleIndex idx]) x y
+              [ compareNodes opts fromDefs toDefs seen (path <> [StepTupleIndex idx]) x y
               | (idx, x, y) <- zip3 [0 ..] xs ys
               ]
        in lenDiff <> itemDiffs
     (JordanOneOf xs, JordanOneOf ys) ->
-      compareOneOf opts fromDefs toDefs seenPairs seenFrom seenTo path (flattenOneOf xs) (flattenOneOf ys)
+      compareOneOf opts fromDefs toDefs seen path (flattenOneOf xs) (flattenOneOf ys)
     (JordanOneOf xs, other) ->
       case flattenOneOf xs of
-        [x] -> compareNodes opts fromDefs toDefs seenPairs seenFrom seenTo path x other
-        flat -> compareOneOf opts fromDefs toDefs seenPairs seenFrom seenTo path flat [other]
+        [x] -> compareNodes opts fromDefs toDefs seen path x other
+        flat -> compareOneOf opts fromDefs toDefs seen path flat [other]
     (other, JordanOneOf ys) ->
       case flattenOneOf ys of
-        [y] -> compareNodes opts fromDefs toDefs seenPairs seenFrom seenTo path other y
-        flat -> compareOneOf opts fromDefs toDefs seenPairs seenFrom seenTo path [other] flat
+        [y] -> compareNodes opts fromDefs toDefs seen path other y
+        flat -> compareOneOf opts fromDefs toDefs seen path [other] flat
     _ -> [SchemaDiff path (KindMismatch lhs rhs)]
 
 flattenOneOf :: [TypeDefinition] -> [TypeDefinition]
@@ -702,14 +694,12 @@ compareObjects ::
   ParityOptions ->
   Map Text TypeDefinition ->
   Map Text TypeDefinition ->
-  Set (Text, Text) ->
-  Set Text ->
-  Set Text ->
+  Set (TypeDefinition, TypeDefinition) ->
   DiffPath ->
   Map Text SchemaField ->
   Map Text SchemaField ->
   [SchemaDiff]
-compareObjects opts fromDefs toDefs seenPairs seenFrom seenTo path m1 m2 =
+compareObjects opts fromDefs toDefs seen path m1 m2 =
   concatMap checkKey (Set.toAscList (Set.union (Map.keysSet m1) (Map.keysSet m2)))
   where
     checkKey k = case (Map.lookup k m1, Map.lookup k m2) of
@@ -729,9 +719,7 @@ compareObjects opts fromDefs toDefs seenPairs seenFrom seenTo path m1 m2 =
                 opts
                 fromDefs
                 toDefs
-                seenPairs
-                seenFrom
-                seenTo
+                seen
                 (path <> [StepField k])
                 effectiveFromTy
                 (fieldType f2)
@@ -752,20 +740,18 @@ compareOneOf ::
   ParityOptions ->
   Map Text TypeDefinition ->
   Map Text TypeDefinition ->
-  Set (Text, Text) ->
-  Set Text ->
-  Set Text ->
+  Set (TypeDefinition, TypeDefinition) ->
   DiffPath ->
   [TypeDefinition] ->
   [TypeDefinition] ->
   [SchemaDiff]
-compareOneOf opts fromDefs toDefs seenPairs seenFrom seenTo path xs ys =
+compareOneOf opts fromDefs toDefs seen path xs ys =
   let (unmatchedFrom, remainingTo) = matchBranches xs ys
    in [SchemaDiff (path <> [StepOneOfBranch idx]) (UnmatchedFromBranch x) | (idx, x) <- zip [0 ..] unmatchedFrom]
         <> [SchemaDiff (path <> [StepOneOfBranch idx]) (UnmatchedToBranch y) | (idx, y) <- zip [0 ..] remainingTo]
   where
     branchesEqual a b =
-      null (compareNodes opts fromDefs toDefs seenPairs seenFrom seenTo path a b)
+      null (compareNodes opts fromDefs toDefs seen path a b)
 
     matchBranches [] remYs = ([], remYs)
     matchBranches (a : as) remYs =
