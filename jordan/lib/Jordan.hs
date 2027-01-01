@@ -81,6 +81,27 @@ module Jordan
     HasDiscriminants (..),
     AsVariant (..),
     AsUnion (..),
+
+    -- * Schema IR and Parity Checking
+    JordanSchema (..),
+    TypeDefinition (..),
+    SchemaField (..),
+    DiscriminatorInfo (..),
+    ParityOptions (..),
+    defaultParityOptions,
+    strictParityOptions,
+    SchemaDiff (..),
+    DiffKind (..),
+    PathStep (..),
+    DiffPath,
+    fromJSONSchema,
+    toJSONSchema,
+    checkSchemaParity,
+    checkSchemaParityWith,
+    checkSchemas,
+    checkSchemasWith,
+    renderSchemaDiff,
+    renderSchemaDiffs,
   )
 where
 
@@ -92,6 +113,7 @@ import Jordan.FromJSON.Class
 import Jordan.FromJSON.Fast
 import Jordan.FromJSON.UnboxedReporting
 import Jordan.Generic.Options
+import Jordan.Schema
 import Jordan.ToJSON.Builder (toJSONAsBuilder, toJSONViaBuilder)
 import Jordan.ToJSON.Class
 import Jordan.Types.JSONValue (JSONValue (..))
