@@ -61,11 +61,19 @@ module Jordan
     WithOptions (..),
     OmitNothingFields,
     KeepNothingFields,
+
+    -- * Discriminated Unions
+    Discriminated (..),
+    discriminant,
+    HasDiscriminants (..),
+    AsVariant (..),
+    AsUnion (..),
   )
 where
 
 import Data.Functor.Contravariant
 import Data.Functor.Contravariant.Divisible
+import Jordan.Discriminated
 import Jordan.FromJSON.Attoparsec
 import Jordan.FromJSON.Class
 import Jordan.FromJSON.Fast
