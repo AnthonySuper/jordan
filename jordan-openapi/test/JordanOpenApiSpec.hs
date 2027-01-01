@@ -67,6 +67,29 @@ deriving via
   instance
     ToJSON SnakeEnum
 
+data DescribedDoc = DescribedDoc
+  { ddTitle :: Text,
+    ddSummary :: Maybe Text
+  }
+  deriving (Show, Eq)
+
+instance FromJSON DescribedDoc where
+  fromJSON =
+    nameParser "DescribedDoc" $
+      parseObject $
+        DescribedDoc
+          <$> parseDescribeFieldWith "title" "Document title" fromJSON
+          <*> parseDescribeFieldWithDefault "summary" "Optional summary" (Just <$> fromJSON) Nothing
+
+instance ToJSON DescribedDoc where
+  toJSON =
+    nameSerializer "DescribedDoc" $
+      serializeObject $
+        divide
+          (\(DescribedDoc t s) -> (t, s))
+          (serializeDescribeFieldWith "title" "Document title" toJSON)
+          (serializeJust "summary" toJSON)
+
 main = do
   hspec $ do
     fileScenarios
@@ -76,6 +99,7 @@ main = do
     discriminatorScenarios
     standardInstanceSchemas
     genericOptionSchemas
+    fieldDescriptionSchemas
 
 shouldMakeNamedTo ::
   (ToJSON a) =>
@@ -298,3 +322,17 @@ genericOptionSchemas = describe "Generic WithOptions OpenAPI schemas" $ do
         toS = evalDeclare (getToNamed (Proxy @SnakeEnum)) mempty ^. #_namedSchemaSchema
     (fromS ^. #_schemaEnum) `shouldBe` Just [String "first_option", String "second_option"]
     (toS ^. #_schemaEnum) `shouldBe` Just [String "first_option", String "second_option"]
+
+fieldDescriptionSchemas = describe "field descriptions" $ do
+  it "preserves field descriptions in both FromJSON and ToJSON schemas" $ do
+    let fromS = evalDeclare (getFromNamed (Proxy @DescribedDoc)) mempty ^. #_namedSchemaSchema
+        toS = evalDeclare (getToNamed (Proxy @DescribedDoc)) mempty ^. #_namedSchemaSchema
+    case I.lookup "title" (fromS ^. #_schemaProperties) of
+      Just (Inline s) -> (s ^. #_schemaDescription) `shouldBe` Just "Document title"
+      other -> error ("Unexpected FromJSON title property: " <> show other)
+    case I.lookup "summary" (fromS ^. #_schemaProperties) of
+      Just (Inline s) -> (s ^. #_schemaDescription) `shouldBe` Just "Optional summary"
+      other -> error ("Unexpected FromJSON summary property: " <> show other)
+    case I.lookup "title" (toS ^. #_schemaProperties) of
+      Just (Inline s) -> (s ^. #_schemaDescription) `shouldBe` Just "Document title"
+      other -> error ("Unexpected ToJSON title property: " <> show other)

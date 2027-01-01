@@ -1,437 +1,246 @@
 {-# LANGUAGE CPP #-}
-{-# LANGUAGE DeriveGeneric #-}
-{-# LANGUAGE DerivingVia #-}
-{-# LANGUAGE FlexibleContexts #-}
-{-# LANGUAGE InstanceSigs #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedLabels #-}
-{-# LANGUAGE OverloadedLists #-}
+{-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
--- | Internal module that provides JSON parser and serializers that convert to OpenAPI documentation.
---
--- Note that this module is full of internal-use-only functions and should probably n ever actually be imported.
-module Jordan.OpenAPI.Internal where
+-- | Internal module that translates 'Jordan.Schema.JordanSchema' into OpenAPI 3 schemas.
+module Jordan.OpenAPI.Internal
+  ( getFromNamed,
+    getFromRef,
+    getToNamed,
+    getToRef,
+    jordanSchemaToNamed,
+    jordanSchemaToRef,
+    typeDefToSchema,
+    typeDefToReferenced,
+    encodeRefName,
+  )
+where
 
-import Control.Applicative (Alternative (..))
-import Control.Monad (unless, when)
+import Control.Monad (forM_, unless)
 import qualified Data.Aeson.Types as Aeson
-import Data.Function (on)
-import Data.Functor (void)
-import Data.Functor.Contravariant (Contravariant (contramap))
-import Data.Functor.Contravariant.Divisible (Divisible (..))
 #if MIN_VERSION_openapi3(3,2,5)
 import qualified Data.HashMap.Strict.InsOrd.Compat as InsOrd
 #else
 import qualified Data.HashMap.Strict.InsOrd as InsOrd
 #endif
-import Data.Maybe (fromMaybe, listToMaybe)
-import Data.OpenApi.Declare
+import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
+import Data.OpenApi.Declare (Declare, declare, looks)
 import Data.OpenApi.Internal
-import Data.OpenApi.Internal.Schema (rename, unname, unnamed)
-import Data.OpenApi.Optics
+  ( AdditionalProperties (..),
+    Definitions,
+    Discriminator (..),
+    NamedSchema (..),
+    OpenApiItems (..),
+    OpenApiType (..),
+    Reference (..),
+    Referenced (..),
+    Schema (..),
+  )
+import Data.OpenApi.Optics ()
 import Data.Proxy (Proxy (..))
+import Data.Set (Set)
 import qualified Data.Set as Set
-import qualified Data.Text as T
+import Data.Text (Text)
 import Data.Text.Encoding (decodeUtf8, encodeUtf8)
-import GHC.Generics
-import GHC.Stack (HasCallStack)
-import Jordan.FromJSON.Class
-import Jordan.ToJSON.Class
+import Jordan.FromJSON.Class (FromJSON)
+import Jordan.Schema
+  ( DiscriminatorInfo (..),
+    JordanSchema (..),
+    SchemaField (..),
+    TypeDefinition (..),
+    collapseStringEnum,
+    fromJSONSchema,
+    inferDiscriminator,
+    toJSONSchema,
+  )
+import Jordan.ToJSON.Class (ToJSON)
 import Network.HTTP.Types.URI (urlEncode)
-import Optics.At.Core
-import Optics.Iso (non)
-import Optics.Operators
-import Optics.Optic ((%), (&))
+import Optics.Operators ((.~), (?~), (^.))
+import Optics.Optic ((&))
 
--- | Declare with a phantom type parameter.
-newtype ConstDeclare env r a = ConstDeclare {runConstDeclare :: Declare env r}
+encodeRefName :: Text -> Text
+encodeRefName = decodeUtf8 . urlEncode False . encodeUtf8
 
--- | Fmap ignores argument
-instance Functor (ConstDeclare env r) where
-  fmap _ (ConstDeclare d) = ConstDeclare d
-
--- | Applicative combines declarations.
-instance (Monoid r, Monoid env) => Applicative (ConstDeclare env r) where
-  pure _ = ConstDeclare $ pure mempty
-  (ConstDeclare f) <*> (ConstDeclare a) = ConstDeclare $ do
-    f' <- f
-    a' <- a
-    pure $ f' <> a'
-
--- | Contravariant ignores argument.
-instance Contravariant (ConstDeclare env r) where
-  contramap _ (ConstDeclare d) = ConstDeclare d
-
-instance (Monoid r, Monoid env) => Divisible (ConstDeclare env r) where
-  divide _ (ConstDeclare l) (ConstDeclare r) = ConstDeclare $ do
-    l' <- l
-    r' <- r
-    pure $ l' <> r'
-  conquer = ConstDeclare $ pure mempty
-
-data PropertyDeclare = PropertyDeclare
-  { requiredProperties :: [T.Text],
-    propertyTypes :: InsOrd.InsOrdHashMap T.Text (Referenced Schema)
-  }
-  deriving (Show, Generic)
-
-instance Semigroup PropertyDeclare where
-  (PropertyDeclare r t) <> (PropertyDeclare r' t') =
-    PropertyDeclare
-      (r <> r')
-      (t <> t')
-
-instance Monoid PropertyDeclare where
-  mempty = PropertyDeclare mempty mempty
-
-addDescription ::
-  T.Text ->
-  Referenced Schema ->
-  Referenced Schema
+addDescription :: Text -> Referenced Schema -> Referenced Schema
 addDescription text = \case
   Ref ref ->
     Inline $
-      #_schemaDescription ?~ text $
-        #_schemaOneOf ?~ [Ref ref] $
-          mempty
-  Inline sc -> Inline $ case sc ^. #_schemaDescription of
-    Nothing -> #_schemaDescription ?~ text $ sc
-    Just txt ->
-      #_schemaDescription ?~ text $
-        #_schemaOneOf ?~ [Inline sc] $
-          mempty
-
-newtype ObjectSchema a = ObjectSchema
-  { getObjectSchema ::
-      Declare (Definitions Schema) PropertyDeclare
-  }
-  deriving (Functor, Applicative, Contravariant, Divisible) via (ConstDeclare (Definitions Schema) PropertyDeclare)
-
-instance JSONObjectParser ObjectSchema where
-  parseFieldWithDefault key = \prop _ -> ObjectSchema $ do
-    r <- getRefDef $ getJSONSchema prop
-    pure $ PropertyDeclare mempty $ InsOrd.singleton key r
-  parseDescribeFieldWithDefault key description = \prop _ -> ObjectSchema $ do
-    r <- getRefDef $ getJSONSchema prop
-    pure $ PropertyDeclare mempty $ InsOrd.singleton key (addDescription description r)
-  parseDescribeFieldWith key description = \prop -> ObjectSchema $ do
-    r <- getRefDef $ getJSONSchema prop
-    pure $ PropertyDeclare [key] $ InsOrd.singleton key (addDescription description r)
-  parseFieldWith t p = ObjectSchema $ do
-    r <- getRefDef (getJSONSchema p)
-    pure $ PropertyDeclare [t] $ InsOrd.singleton t r
-
-instance JSONObjectSerializer ObjectSchema where
-  serializeFieldWith f w = ObjectSchema $ do
-    r <- getRefDef (getJSONSchema w)
-    pure $ PropertyDeclare [f] $ InsOrd.singleton f r
-  serializeJust f w = ObjectSchema $ do
-    r <- getRefDef (getJSONSchema w)
-    pure $ PropertyDeclare [] $ InsOrd.singleton f r
-
-newtype TupleSchema a = TupleSchema
-  { getTupleSchema ::
-      Declare (Definitions Schema) [Referenced Schema]
-  }
-  deriving (Functor, Applicative, Contravariant, Divisible) via (ConstDeclare (Definitions Schema) [Referenced Schema])
-
-instance JSONTupleParser TupleSchema where
-  consumeItemWith p = TupleSchema $ do
-    r <- getRefDef $ getJSONSchema p
-    pure [r]
-
-newtype JSONSchema a = JSONSchema
-  { getJSONSchema :: Declare (Definitions Schema) NamedSchema
-  }
-  deriving (Functor, Contravariant) via (ConstDeclare (Definitions Schema) NamedSchema)
-
-instance Semigroup (JSONSchema a) where
-  a <> b = JSONSchema $ do
-    lhs <- getRefDef (getJSONSchema a)
-    rhs <- getRefDef (getJSONSchema b)
-    defs <- looks id
-    pure . unnamed $ addDiscriminator defs (combineSchemas lhs rhs)
-
-instance Selectable JSONSchema where
-  giveUp = mempty
-  select _ (JSONSchema lhs) (JSONSchema rhs) = JSONSchema lhs <> JSONSchema rhs
-
--- | Empty instance: must be both a boolean and a text value, which is not possible (obviously!)
-instance Monoid (JSONSchema a) where
-  mempty = JSONSchema $ do
-    t <- getJSONSchema parseText
-    b <- getJSONSchema parseBool
-    pure $ unnamed $ (#_schemaAllOf ?~ [Inline $ _namedSchemaSchema t, Inline $ _namedSchemaSchema b]) mempty
-
-sameTypes :: Schema -> Schema -> Bool
-sameTypes = (==) `on` (^. #_schemaType)
-
-bothHaveEnum :: Schema -> Schema -> Bool
-bothHaveEnum a b = enumValues a /= [] && enumValues b /= []
-
-enumValues = (^. #_schemaEnum % non [])
-
-combineInline :: Schema -> Schema -> Schema
-combineInline a b
-  | sameTypes a b && bothHaveEnum a b = (#_schemaEnum ?~ (enumValues a <> enumValues b)) a
-  | otherwise =
-    (#_schemaOneOf ?~ fromMaybe [Inline a] (_schemaOneOf a) <> fromMaybe [Inline b] (_schemaOneOf b)) mempty
-
-combineSchemas :: Referenced Schema -> Referenced Schema -> Schema
-combineSchemas = curry $ \case
-  (Inline a, Inline b) -> combineInline a b
-  (Inline a, Ref b) ->
-    (#_schemaOneOf ?~ fromMaybe [Inline a] (_schemaOneOf a) <> [Ref b]) mempty
-  (Ref a, Inline b) ->
-    (#_schemaOneOf ?~ [Ref a] <> fromMaybe [Inline b] (_schemaOneOf b)) mempty
-  (Ref a, Ref b) -> (#_schemaOneOf ?~ [Ref a, Ref b]) mempty
-
-addDiscriminator :: Definitions Schema -> Schema -> Schema
-addDiscriminator defs schema =
-  case _schemaOneOf schema of
-    Just branches@(_ : _ : _) ->
-      case inferDiscriminator defs branches of
-        Just disc -> (#_schemaDiscriminator ?~ disc) schema
-        Nothing -> schema
-    _ -> schema
-
-inferDiscriminator :: Definitions Schema -> [Referenced Schema] -> Maybe Discriminator
-inferDiscriminator defs branches = do
-  refNames <- traverse extractRef branches
-  branchCands <- traverse (branchDiscriminatorCandidates defs) refNames
-  case branchCands of
-    [] -> Nothing
-    firstCands : restCands ->
-      listToMaybe
-        [ Discriminator propName (InsOrd.fromList allMappings)
-        | (propName, firstMappings) <- firstCands,
-          Just restMappings <- [traverse (lookup propName) restCands],
-          let allMappings = firstMappings <> concat restMappings,
-          hasUniqueKeys allMappings
-        ]
-  where
-    extractRef (Ref (Reference name)) = Just name
-    extractRef (Inline _) = Nothing
-
-    hasUniqueKeys pairs =
-      let keys = map fst pairs
-       in Set.size (Set.fromList keys) == length keys
-
-branchDiscriminatorCandidates ::
-  Definitions Schema ->
-  T.Text ->
-  Maybe [(T.Text, [(T.Text, T.Text)])]
-branchDiscriminatorCandidates defs refName = do
-  schema <- InsOrd.lookup refName defs
-  case _schemaDiscriminator schema of
-    Just (Discriminator propName mapping)
-      | not (InsOrd.null mapping) ->
-          Just [(propName, InsOrd.toList mapping)]
-    _
-      | _schemaType schema == Just OpenApiObject ->
-          let refTarget = T.pack "#/components/schemas/" <> refName
-              cands =
-                [ (propName, [(tagVal, refTarget)])
-                | propName <- _schemaRequired schema,
-                  Just (Inline propSchema) <- [InsOrd.lookup propName (_schemaProperties schema)],
-                  _schemaType propSchema == Just OpenApiString,
-                  Just [Aeson.String tagVal] <- [_schemaEnum propSchema]
-                ]
-           in Just cands
-      | otherwise -> Nothing
-
-getJSONRef ::
-  forall a.
-  FromJSON a =>
-  Proxy a ->
-  Declare (Definitions Schema) (Referenced Schema)
-getJSONRef = getRefDef . getFromNamed
-
-getRefDef ::
-  Declare (Definitions Schema) NamedSchema ->
-  Declare (Definitions Schema) (Referenced Schema)
-getRefDef decl = case undeclare decl of
-  NamedSchema (Just name) schema -> do
-    known <- looks (InsOrd.member name)
-    unless known $ do
-      declare [(name, schema)]
-      void decl
-    return $ Ref (Reference name)
-  _ -> Inline . (^. #_namedSchemaSchema) <$> decl
-
-onlyUnnamed :: Schema -> JSONSchema a
-onlyUnnamed a = JSONSchema $ pure $ NamedSchema Nothing a
-
-encodeRefName :: T.Text -> T.Text
-encodeRefName = decodeUtf8 . urlEncode False . encodeUtf8
-
-instance JSONTupleSerializer TupleSchema where
-  serializeItemWith s = TupleSchema $ do
-    r <- getRefDef $ getJSONSchema s
-    pure [r]
-
-instance JSONParser JSONSchema where
-  parseObject f = JSONSchema $ do
-    d <- getObjectSchema f
-    pure $
-      NamedSchema Nothing $
-        mempty
-          & (#_schemaType ?~ OpenApiObject)
-            . (#_schemaProperties .~ (d ^. #propertyTypes))
-            . (#_schemaRequired .~ (d ^. #requiredProperties))
-  parseDictionary inner = JSONSchema $ do
-    r <- getRefDef (getJSONSchema inner)
-    pure $
-      unnamed $
-        ( (#_schemaType ?~ OpenApiObject)
-            . (#_schemaAdditionalProperties ?~ AdditionalPropertiesSchema r)
-        )
-          mempty
-  parseTuple parser = JSONSchema $ do
-    items <- getTupleSchema parser
-    pure $
       mempty
-        & ( unnamed
-              . (#_schemaType ?~ OpenApiArray)
-              . (#_schemaItems ?~ OpenApiItemsArray items)
-          )
-  parseArrayWith p = JSONSchema $ do
-    itemRef <- getRefDef (getJSONSchema p)
-    pure $
-      ( unnamed
-          . (#_schemaType ?~ OpenApiArray)
-          . (#_schemaItems ?~ OpenApiItemsObject itemRef)
-      )
-        mempty
-  parseArray ::
-    forall a.
-    (FromJSON a) =>
-    JSONSchema [a]
-  parseArray = JSONSchema $ do
-    itemRef <- getRefDef $ getFromNamed (Proxy :: Proxy a)
-    pure $
-      ( unnamed
-          . (#_schemaType ?~ OpenApiArray)
-          . (#_schemaItems ?~ OpenApiItemsObject itemRef)
-      )
-        mempty
-  parseNumber = onlyUnnamed $ (#_schemaType ?~ OpenApiNumber) mempty
-  parseInteger = onlyUnnamed $ (#_schemaType ?~ OpenApiInteger) mempty
-  parseBoundedInteger = onlyUnnamed $ (#_schemaType ?~ OpenApiInteger) mempty
-  parseTextConstant t =
-    void
-      . onlyUnnamed
-      . (#_schemaType ?~ OpenApiString)
-      . (#_schemaEnum ?~ [Aeson.String t])
-      $ mempty
-  parseNull = onlyUnnamed $ (#_schemaType ?~ OpenApiNull) mempty
-  parseText = onlyUnnamed $ (#_schemaType ?~ OpenApiString) mempty
-  parseBool = onlyUnnamed $ (#_schemaType ?~ OpenApiBoolean) mempty
-  validateJSON (JSONSchema d) = JSONSchema d
-  nameParser name = \schema -> JSONSchema $ do
-    (NamedSchema _ schema) <- getJSONSchema schema
-    pure $ NamedSchema (Just $ encodeRefName name) schema
-  addFormat format =
-    JSONSchema
-      . fmap
-        (#_namedSchemaSchema % #_schemaFormat ?~ format)
-      . getJSONSchema
-  addUniqueItems =
-    JSONSchema
-      . fmap
-        (#_namedSchemaSchema % #_schemaUniqueItems ?~ True)
-      . getJSONSchema
-  addMinItems n =
-    JSONSchema
-      . fmap
-        (#_namedSchemaSchema % #_schemaMinItems ?~ n)
-      . getJSONSchema
+        & (#_schemaDescription ?~ text)
+          . (#_schemaOneOf ?~ [Ref ref])
+  Inline sc -> Inline $ case sc ^. #_schemaDescription of
+    Nothing -> (#_schemaDescription ?~ text) sc
+    Just _ ->
+      mempty
+        & (#_schemaDescription ?~ text)
+          . (#_schemaOneOf ?~ [Inline sc])
 
-instance JSONSerializer JSONSchema where
-  serializeObject f = JSONSchema $ do
-    d <- getObjectSchema f
-    pure $
-      NamedSchema Nothing $
+emptyOpenApiSchema :: Schema
+emptyOpenApiSchema =
+  let strSchema = (#_schemaType ?~ OpenApiString) mempty
+      boolSchema = (#_schemaType ?~ OpenApiBoolean) mempty
+   in (#_schemaAllOf ?~ [Inline strSchema, Inline boolSchema]) mempty
+
+-- | Translate a 'TypeDefinition' into a 'Referenced Schema'.
+typeDefToReferenced :: Map Text TypeDefinition -> TypeDefinition -> Referenced Schema
+typeDefToReferenced defs = \case
+  JordanRef name -> Ref (Reference (encodeRefName name))
+  other -> Inline (typeDefToSchema defs other)
+
+-- | Translate a 'TypeDefinition' into an OpenAPI 3 'Schema'.
+typeDefToSchema :: Map Text TypeDefinition -> TypeDefinition -> Schema
+typeDefToSchema defs = go
+  where
+    go = \case
+      JordanString -> (#_schemaType ?~ OpenApiString) mempty
+      JordanNum -> (#_schemaType ?~ OpenApiNumber) mempty
+      JordanInt -> (#_schemaType ?~ OpenApiInteger) mempty
+      JordanBool -> (#_schemaType ?~ OpenApiBoolean) mempty
+      JordanNull -> (#_schemaType ?~ OpenApiNull) mempty
+      JordanEmpty -> emptyOpenApiSchema
+      JordanLiteral t ->
+        mempty
+          & (#_schemaType ?~ OpenApiString)
+            . (#_schemaEnum ?~ [Aeson.String t])
+      JordanRef name ->
+        case Map.lookup name defs of
+          Just target -> go target
+          Nothing -> (#_schemaOneOf ?~ [Ref (Reference (encodeRefName name))]) mempty
+      JordanFormatted fmt inner ->
+        (#_schemaFormat ?~ fmt) (go inner)
+      JordanDictionary valTy ->
         mempty
           & (#_schemaType ?~ OpenApiObject)
-            . (#_schemaProperties .~ (d ^. #propertyTypes))
-            . (#_schemaRequired .~ (d ^. #requiredProperties))
-  serializeTuple t = JSONSchema $ do
-    items <- getTupleSchema t
-    pure $
-      ( unnamed
-          . (#_schemaType ?~ OpenApiArray)
-          . (#_schemaItems ?~ OpenApiItemsArray items)
-      )
+            . (#_schemaAdditionalProperties ?~ AdditionalPropertiesSchema (typeDefToReferenced defs valTy))
+      JordanArray item minI uniq ->
+        let base =
+              mempty
+                & (#_schemaType ?~ OpenApiArray)
+                  . (#_schemaItems ?~ OpenApiItemsObject (typeDefToReferenced defs item))
+            withMin = maybe id (\n -> #_schemaMinItems ?~ n) minI base
+         in if uniq then (#_schemaUniqueItems ?~ True) withMin else withMin
+      JordanTuple items ->
         mempty
-  serializeArray :: forall a. (ToJSON a) => JSONSchema [a]
-  serializeArray = JSONSchema $ do
-    itemRef <- getRefDef $ getToNamed (Proxy :: Proxy a)
-    pure $
-      ( unnamed
-          . (#_schemaType ?~ OpenApiArray)
-          . (#_schemaItems ?~ OpenApiItemsObject itemRef)
-      )
-        mempty
-  serializeText = parseText
-  serializeBool = parseBool
-  serializeNumber = parseNumber
-  serializeInt = onlyUnnamed $ (#_schemaType ?~ OpenApiInteger) mempty
-  serializeInteger = onlyUnnamed $ (#_schemaType ?~ OpenApiInteger) mempty
-  serializeFloat = onlyUnnamed $ (#_schemaType ?~ OpenApiNumber) . (#_schemaFormat ?~ T.pack "float") $ mempty
-  serializeDouble = onlyUnnamed $ (#_schemaType ?~ OpenApiNumber) . (#_schemaFormat ?~ T.pack "double") $ mempty
-  serializeDictionary ser = JSONSchema $ do
-    r <- getRefDef (getJSONSchema ser)
-    pure $
-      unnamed $
-        ( (#_schemaType ?~ OpenApiObject)
-            . (#_schemaAdditionalProperties ?~ AdditionalPropertiesSchema r)
-        )
-          mempty
-  serializeNull =
-    case parseNull of
-      JSONSchema a -> JSONSchema a
-  serializeTextConstant t = let (JSONSchema a) = parseTextConstant t in JSONSchema a
-  nameSerializer t = \ser -> JSONSchema $ do
-    (NamedSchema _ s) <- getJSONSchema ser
-    pure $ NamedSchema (Just $ encodeRefName t) s
-  addSerializerFormat format =
-    JSONSchema
-      . fmap
-        (#_namedSchemaSchema % #_schemaFormat ?~ format)
-      . getJSONSchema
-  addSerializerUniqueItems =
-    JSONSchema
-      . fmap
-        (#_namedSchemaSchema % #_schemaUniqueItems ?~ True)
-      . getJSONSchema
-  addSerializerMinItems n =
-    JSONSchema
-      . fmap
-        (#_namedSchemaSchema % #_schemaMinItems ?~ n)
-      . getJSONSchema
+          & (#_schemaType ?~ OpenApiArray)
+            . (#_schemaItems ?~ OpenApiItemsArray (map (typeDefToReferenced defs) items))
+      JordanObject fields ->
+        let props =
+              InsOrd.fromList
+                [ (k, maybe id addDescription (fieldDescription f) (typeDefToReferenced defs (fieldType f)))
+                | (k, f) <- Map.toAscList fields
+                ]
+            reqs = [k | (k, f) <- Map.toAscList fields, fieldRequired f]
+         in mempty
+              & (#_schemaType ?~ OpenApiObject)
+                . (#_schemaProperties .~ props)
+                . (#_schemaRequired .~ reqs)
+      JordanOneOf rawBranches ->
+        let flat = flattenOneOf rawBranches
+         in case flat of
+              [] -> emptyOpenApiSchema
+              [single] -> go single
+              many ->
+                case collapseStringEnum many of
+                  Just lits ->
+                    mempty
+                      & (#_schemaType ?~ OpenApiString)
+                        . (#_schemaEnum ?~ map Aeson.String lits)
+                  Nothing ->
+                    let base = (#_schemaOneOf ?~ map (typeDefToReferenced defs) many) mempty
+                     in case inferDiscriminator defs many of
+                          Just (DiscriminatorInfo prop mapping) ->
+                            let disc =
+                                  Discriminator
+                                    prop
+                                    ( InsOrd.fromList
+                                        [ (tag, "#/components/schemas/" <> encodeRefName refName)
+                                        | (tag, refName) <- mapping
+                                        ]
+                                    )
+                             in (#_schemaDiscriminator ?~ disc) base
+                          Nothing -> base
 
--- | Get documentation for a type that implements 'Jordan.FromJSON.Class.FromJSON', in the @ Declare @ environment.
+    flattenOneOf = concatMap $ \case
+      JordanEmpty -> []
+      JordanOneOf xs -> flattenOneOf xs
+      x -> [x]
+
+orderedRefs :: TypeDefinition -> [Text]
+orderedRefs = \case
+  JordanRef r -> [r]
+  JordanFormatted _ inner -> orderedRefs inner
+  JordanDictionary v -> orderedRefs v
+  JordanArray item _ _ -> orderedRefs item
+  JordanTuple items -> concatMap orderedRefs items
+  JordanObject fields -> concatMap (orderedRefs . fieldType) (Map.elems fields)
+  JordanOneOf bs -> concatMap orderedRefs bs
+  _ -> []
+
+collectReachable :: [Text] -> Map Text TypeDefinition -> [(Text, TypeDefinition)]
+collectReachable roots defs = snd (go Set.empty roots)
+  where
+    go seen [] = (seen, [])
+    go seen (n : ns)
+      | Set.member n seen = go seen ns
+      | otherwise =
+          case Map.lookup n defs of
+            Nothing -> go (Set.insert n seen) ns
+            Just td ->
+              let seen1 = Set.insert n seen
+                  (seen2, children) = go seen1 (orderedRefs td)
+                  (seen3, rest) = go seen2 ns
+               in (seen3, (n, td) : children <> rest)
+
+declareDefs :: Map Text TypeDefinition -> [(Text, TypeDefinition)] -> Declare (Definitions Schema) ()
+declareDefs allDefs toDeclare =
+  forM_ toDeclare $ \(rawName, td) -> do
+    let encName = encodeRefName rawName
+    known <- looks (InsOrd.member encName)
+    unless known $
+      declare (InsOrd.singleton encName (typeDefToSchema allDefs td))
+
+-- | Translate a 'JordanSchema' into a 'NamedSchema' in the OpenAPI 'Declare' monad.
+-- Declares all referenced definitions (including the root if it is referenced recursively).
+jordanSchemaToNamed :: JordanSchema -> Declare (Definitions Schema) NamedSchema
+jordanSchemaToNamed (JordanSchema mName root defs) = do
+  let needed = collectReachable (orderedRefs root) defs
+  declareDefs defs needed
+  pure $ NamedSchema (fmap encodeRefName mName) (typeDefToSchema defs root)
+
+-- | Translate a 'JordanSchema' into a 'Referenced Schema' in the OpenAPI 'Declare' monad.
+jordanSchemaToRef :: JordanSchema -> Declare (Definitions Schema) (Referenced Schema)
+jordanSchemaToRef js@(JordanSchema mName root defs) = case mName of
+  Just rawName -> do
+    let encName = encodeRefName rawName
+        allDefs = Map.insertWith (\_ old -> old) rawName root defs
+        needed = collectReachable [rawName] allDefs
+    declareDefs allDefs needed
+    pure $ Ref (Reference encName)
+  Nothing -> Inline . (^. #_namedSchemaSchema) <$> jordanSchemaToNamed js
+
+-- | Get documentation for a type that implements 'Jordan.FromJSON.Class.FromJSON', in the @Declare@ environment.
 --
--- This will be inline documention, IE, it will be named but not stored in the schema definitions.
+-- This will be inline documentation, i.e., it will be named but not stored in the schema definitions.
 getFromNamed :: forall a. (FromJSON a) => Proxy a -> Declare (Definitions Schema) NamedSchema
-getFromNamed p = getJSONSchema (fromJSON :: JSONSchema a)
+getFromNamed = jordanSchemaToNamed . fromJSONSchema
 
--- | Get documention for a type that implements 'Jordan.FromJSON.Class.FromJSON'.
+-- | Get documentation for a type that implements 'Jordan.FromJSON.Class.FromJSON'.
 --
 -- This will store the type in the schemas key of the schema definitions, and give back a reference to it.
 getFromRef :: forall a. (FromJSON a) => Proxy a -> Declare (Definitions Schema) (Referenced Schema)
-getFromRef = getRefDef . getFromNamed
+getFromRef = jordanSchemaToRef . fromJSONSchema
 
--- | Get documentation for a type that implements 'Jordan.ToJSON.Class.ToJSON'.
+-- | Get documentation for a type that implements 'Jordan.ToJSON.Class.ToJSON', in the @Declare@ environment.
 --
--- This will be inline documentation, IE, it will be named but not stored in the schema definitions.
+-- This will be inline documentation, i.e., it will be named but not stored in the schema definitions.
 getToNamed :: forall a. (ToJSON a) => Proxy a -> Declare (Definitions Schema) NamedSchema
-getToNamed p = getJSONSchema (toJSON :: JSONSchema a)
+getToNamed = jordanSchemaToNamed . toJSONSchema
 
 -- | Get documentation for a type that implements 'Jordan.ToJSON.Class.ToJSON'.
 --
--- This will store the type in the schemas key of the schemas definitions, then give back a reference to it.
+-- This will store the type in the schemas key of the schema definitions, then give back a reference to it.
 getToRef :: forall a. (ToJSON a) => Proxy a -> Declare (Definitions Schema) (Referenced Schema)
-getToRef = getRefDef . getToNamed
+getToRef = jordanSchemaToRef . toJSONSchema
