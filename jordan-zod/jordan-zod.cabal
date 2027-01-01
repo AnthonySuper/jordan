@@ -1,0 +1,48 @@
+cabal-version:      3.0
+name:               jordan-zod
+version:            0.2.0.0
+synopsis:           Zod / TypeScript schema generation and parity checking for Jordan
+description:
+  Automatic generation of Zod v4 TypeScript schemas from Jordan's finally-tagless
+  FromJSON and ToJSON definitions, plus structural parity checking between them.
+license:            MIT
+license-file:       LICENSE
+author:             Anthony Super
+maintainer:         anthony@noided.media
+category:           Web, JSON
+extra-source-files: CHANGELOG.md
+
+common build-deps
+  build-depends:
+      base >= 4.14.1 && < 4.23
+    , containers >= 0.6.2 && < 0.9
+    , contravariant >= 1.5.5 && < 1.6
+    , jordan >= 0.2.0.0 && < 0.3
+    , text >= 1.2.4 && < 2.2
+
+library
+  import:           build-deps
+  exposed-modules:
+      Jordan.Zod
+    , Jordan.Zod.AST
+    , Jordan.Zod.Interpret
+    , Jordan.Zod.Parity
+    , Jordan.Zod.Render
+  hs-source-dirs:   lib
+  default-language: Haskell2010
+  ghc-options:      -Wall -Wno-unused-imports
+
+test-suite jordan-zod-test
+  import:           build-deps
+  build-depends:
+      hspec
+    , jordan-zod
+    , time
+    , uuid-types
+  default-language: Haskell2010
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test
+  main-is:          JordanZodSpec.hs
+  other-modules:
+      Jordan.Zod.SpecDefs
+  ghc-options:      -Wall -Wno-unused-imports
