@@ -124,13 +124,10 @@ data JordanSchema = JordanSchema
 -- Builder state & interpreter instances
 -- ---------------------------------------------------------------------------
 
-data BuildState = BuildState
-  { bsSeen :: Set Text,
-    bsDefs :: Map Text TypeDefinition
-  }
+type BuildState = Map Text TypeDefinition
 
 emptyBuildState :: BuildState
-emptyBuildState = BuildState Set.empty Map.empty
+emptyBuildState = Map.empty
 
 newtype SchemaBuilder a = SchemaBuilder
   { runSchemaBuilder :: BuildState -> ((Maybe Text, TypeDefinition), BuildState)
@@ -175,23 +172,21 @@ instance Selectable SchemaBuilder where
   select _ (SchemaBuilder l) (SchemaBuilder r) = SchemaBuilder l <> SchemaBuilder r
 
 withNamed :: Text -> SchemaBuilder a -> SchemaBuilder a
-withNamed name (SchemaBuilder body) = SchemaBuilder $ \st ->
-  if Set.member name (bsSeen st)
-    then ((Just name, JordanRef name), st)
+withNamed name (SchemaBuilder body) = SchemaBuilder $ \defs ->
+  if Map.member name defs
+    then ((Just name, JordanRef name), defs)
     else
-      let st1 = st {bsSeen = Set.insert name (bsSeen st)}
-          ((_, td), st2) = body st1
-          st3 = st2 {bsDefs = Map.insert name td (bsDefs st2)}
-       in ((Just name, td), st3)
+      let ((_, td), defs2) = body (Map.insert name JordanEmpty defs)
+       in ((Just name, td), Map.insert name td defs2)
 
 mapNode :: (TypeDefinition -> TypeDefinition) -> SchemaBuilder a -> SchemaBuilder a
-mapNode f (SchemaBuilder body) = SchemaBuilder $ \st ->
-  let ((mName, td), st') = body st
+mapNode f (SchemaBuilder body) = SchemaBuilder $ \defs ->
+  let ((mName, td), defs') = body defs
       td' = f td
-      st'' = case mName of
-        Just n -> st' {bsDefs = Map.adjust f n (bsDefs st')}
-        Nothing -> st'
-   in ((mName, td'), st'')
+      defs'' = case mName of
+        Just n -> Map.adjust f n defs'
+        Nothing -> defs'
+   in ((mName, td'), defs'')
 
 setUniqueItems :: TypeDefinition -> TypeDefinition
 setUniqueItems (JordanArray item minI _) = JordanArray item minI True
@@ -334,8 +329,8 @@ instance JSONSerializer SchemaBuilder where
 -- | Run a 'SchemaBuilder' to produce a 'JordanSchema'.
 buildSchema :: SchemaBuilder a -> JordanSchema
 buildSchema (SchemaBuilder f) =
-  let ((mName, root), st) = f emptyBuildState
-   in JordanSchema mName root (bsDefs st)
+  let ((mName, root), defs) = f emptyBuildState
+   in JordanSchema mName root defs
 
 -- | Extract the 'JordanSchema' implied by a type's 'FromJSON' instance.
 fromJSONSchema :: forall a. (FromJSON a) => Proxy a -> JordanSchema
