@@ -189,6 +189,12 @@ main = hspec $ do
       renderedNamed `shouldSatisfy` T.isInfixOf "export const UsernameSchema = z.string();"
       renderedNamed `shouldSatisfy` T.isInfixOf "export const MaxRetriesSchema = z.int();"
 
+      -- Explicit root name colliding with a dependency preserves both root and dependency
+      let colliding = renderZodBundle (zodNamedFromJSON "PlayerId" (Proxy @PlayerLobby))
+      colliding `shouldSatisfy` T.isInfixOf "export const PlayerId_depSchema = z.uuid();"
+      colliding `shouldSatisfy` T.isInfixOf "export const PlayerIdSchema = z.object({"
+      colliding `shouldSatisfy` T.isInfixOf "lobbyHost: PlayerId_depSchema,"
+
     it "accumulates all SchemaDiffs across <> in ZodBundleResult" $ do
       let okResult =
             zodBidirectional (Proxy @PlayerLobby)
