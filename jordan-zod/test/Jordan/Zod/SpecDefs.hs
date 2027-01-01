@@ -162,3 +162,55 @@ instance FromJSON BrokenRec where
 
 instance ToJSON BrokenRec where
   toJSON = serializeObject $ contramap (\(BrokenRec a _) -> a) (serializeField "a")
+
+data BrokenRec2 = BrokenRec2 Bool Double
+
+instance FromJSON BrokenRec2 where
+  fromJSON = parseObject $ BrokenRec2 <$> parseField "x" <*> parseField "y"
+
+instance ToJSON BrokenRec2 where
+  toJSON = serializeObject $ contramap (\(BrokenRec2 x _) -> x) (serializeField "x")
+
+-- Named primitive newtypes for branding and shared-definition bundle tests
+newtype PlayerId = PlayerId UUID
+  deriving stock (Show, Eq)
+
+instance FromJSON PlayerId where
+  fromJSON = nameParser "PlayerId" (PlayerId <$> fromJSON)
+
+instance ToJSON PlayerId where
+  toJSON = nameSerializer "PlayerId" (contramap (\(PlayerId u) -> u) toJSON)
+
+newtype Score = Score Int
+  deriving stock (Show, Eq)
+
+instance FromJSON Score where
+  fromJSON = nameParser "Score" (Score <$> fromJSON)
+
+instance ToJSON Score where
+  toJSON = nameSerializer "Score" (contramap (\(Score n) -> n) toJSON)
+
+newtype IsReady = IsReady Bool
+  deriving stock (Show, Eq)
+
+instance FromJSON IsReady where
+  fromJSON = nameParser "IsReady" (IsReady <$> fromJSON)
+
+instance ToJSON IsReady where
+  toJSON = nameSerializer "IsReady" (contramap (\(IsReady b) -> b) toJSON)
+
+data PlayerLobby = PlayerLobby
+  { lobbyHost :: PlayerId,
+    lobbyStatus :: Status
+  }
+  deriving stock (Show, Eq, Generic)
+  deriving anyclass (FromJSON, ToJSON)
+
+data MatchResult = MatchResult
+  { matchWinner :: PlayerId,
+    matchScore :: Score,
+    matchStatus :: Status,
+    matchReady :: IsReady
+  }
+  deriving stock (Show, Eq, Generic)
+  deriving anyclass (FromJSON, ToJSON)

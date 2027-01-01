@@ -1,17 +1,26 @@
+{-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Renders 'ZodSchema' / 'ZodModule' into idiomatic Zod v4 TypeScript.
+-- | Renders 'ZodSchema' / 'ZodBundle' / 'ZodModule' into idiomatic Zod v4 TypeScript.
 module Jordan.Zod.Render
-  ( RenderOptions (..),
+  ( ZodUuidStyle (..),
+    RenderOptions (..),
     defaultRenderOptions,
     buildZodModule,
     buildZodModuleWith,
+    buildZodBundle,
+    buildZodBundleWith,
     renderZodModule,
     renderZodModuleWith,
     renderZodSchema,
     renderZodSchemaWith,
+    renderZodBundle,
+    renderZodBundleWith,
+    writeZodBundle,
+    writeZodBundleWith,
     renderZodExpr,
+    renderZodExprWith,
   )
 where
 
@@ -25,13 +34,22 @@ import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Text.IO as TIO
+import GHC.Generics (Generic)
 import Jordan.Zod.AST
+
+data ZodUuidStyle
+  = ZodUuid
+  | ZodGuid
+  deriving (Show, Eq, Ord, Generic)
 
 data RenderOptions = RenderOptions
   { renderImportLine :: Bool,
     renderTypeAliases :: Bool,
     renderRootFallbackName :: Text,
-    renderSchemaSuffix :: Text
+    renderSchemaSuffix :: Text,
+    renderBrandNamedPrimitives :: Bool,
+    renderUuidStyle :: ZodUuidStyle
   }
   deriving (Show, Eq)
 
@@ -41,31 +59,39 @@ defaultRenderOptions =
     { renderImportLine = True,
       renderTypeAliases = True,
       renderRootFallbackName = "Root",
-      renderSchemaSuffix = "Schema"
+      renderSchemaSuffix = "Schema",
+      renderBrandNamedPrimitives = False,
+      renderUuidStyle = ZodUuid
     }
 
 buildZodModule :: ZodSchema -> ZodModule
 buildZodModule = buildZodModuleWith defaultRenderOptions
 
 buildZodModuleWith :: RenderOptions -> ZodSchema -> ZodModule
-buildZodModuleWith opts schema =
-  let (rootName, allDefs) = ensureRootDef (renderRootFallbackName opts) schema
-      reachable = reachableZodDefs rootName allDefs
+buildZodModuleWith opts = buildZodBundleWith opts . zodSchema
+
+buildZodBundle :: ZodBundle -> ZodModule
+buildZodBundle = buildZodBundleWith defaultRenderOptions
+
+buildZodBundleWith :: RenderOptions -> ZodBundle -> ZodModule
+buildZodBundleWith opts bundle =
+  let (roots, syntheticRoots, allDefs) = ensureBundleDefs (renderRootFallbackName opts) bundle
+      reachable = reachableZodDefsMulti roots allDefs
       sccs = zodSCCs reachable
       orderedNames = concatMap (orderSCC reachable) sccs
       cyclicPeerMap = buildCyclicPeerMap sccs
       nameMap = assignTypeNames orderedNames
-      decls = buildDecls opts reachable cyclicPeerMap nameMap orderedNames
+      decls = buildDecls opts syntheticRoots reachable cyclicPeerMap nameMap orderedNames
    in ZodModule decls
 
-ensureRootDef :: Text -> ZodSchema -> (Text, Map Text ZodExpr)
-ensureRootDef fallback (ZodSchema mName rootExpr defs) = case mName of
-  Just n | Map.member n defs -> (n, defs)
-  Just n -> (n, Map.insert n rootExpr defs)
-  Nothing ->
-    let fresh = pickFresh fallback defs
-     in (fresh, Map.insert fresh rootExpr defs)
+ensureBundleDefs :: Text -> ZodBundle -> (Set Text, Set Text, Map Text ZodExpr)
+ensureBundleDefs fallback (ZodBundle namedRoots unnamedRoots defs) =
+  foldl' addUnnamed (namedRoots, Set.empty, defs) unnamedRoots
   where
+    addUnnamed (rootsAcc, synthAcc, defsAcc) expr =
+      let fresh = pickFresh fallback defsAcc
+       in (Set.insert fresh rootsAcc, Set.insert fresh synthAcc, Map.insert fresh expr defsAcc)
+
     pickFresh base m
       | not (Map.member base m) = base
       | otherwise = go (2 :: Int)
@@ -74,9 +100,9 @@ ensureRootDef fallback (ZodSchema mName rootExpr defs) = case mName of
           let cand = base <> T.pack (show i)
            in if Map.member cand m then go (i + 1) else cand
 
-reachableZodDefs :: Text -> Map Text ZodExpr -> Map Text ZodExpr
-reachableZodDefs root defs =
-  let visited = go Set.empty [root]
+reachableZodDefsMulti :: Set Text -> Map Text ZodExpr -> Map Text ZodExpr
+reachableZodDefsMulti roots defs =
+  let visited = go Set.empty (Set.toList roots)
    in Map.restrictKeys defs visited
   where
     go seen [] = seen
@@ -167,12 +193,13 @@ isTsReserved =
 
 buildDecls ::
   RenderOptions ->
+  Set Text ->
   Map Text ZodExpr ->
   Map Text (Set Text) ->
   Map Text Text ->
   [Text] ->
   [ZodDecl]
-buildDecls opts defs cyclicPeerMap nameMap = go Set.empty
+buildDecls opts syntheticRoots defs cyclicPeerMap nameMap = go Set.empty
   where
     go _ [] = []
     go declared (raw : rest) =
@@ -186,6 +213,7 @@ buildDecls opts defs cyclicPeerMap nameMap = go Set.empty
                 zodDeclTypeName = typeName,
                 zodDeclSchemaName = schemaIdent,
                 zodDeclExpr = expr,
+                zodDeclIsNamed = not (Set.member raw syntheticRoots),
                 zodDeclCyclicPeers = peers,
                 zodDeclDeclaredBefore = declared
               }
@@ -197,6 +225,19 @@ renderZodSchema = renderZodSchemaWith defaultRenderOptions
 renderZodSchemaWith :: RenderOptions -> ZodSchema -> Text
 renderZodSchemaWith opts = renderZodModuleWith opts . buildZodModuleWith opts
 
+renderZodBundle :: ZodBundle -> Text
+renderZodBundle = renderZodBundleWith defaultRenderOptions
+
+renderZodBundleWith :: RenderOptions -> ZodBundle -> Text
+renderZodBundleWith opts = renderZodModuleWith opts . buildZodBundleWith opts
+
+writeZodBundle :: FilePath -> ZodBundle -> IO ()
+writeZodBundle = writeZodBundleWith defaultRenderOptions
+
+writeZodBundleWith :: RenderOptions -> FilePath -> ZodBundle -> IO ()
+writeZodBundleWith opts path bundle =
+  TIO.writeFile path (renderZodBundleWith opts bundle)
+
 renderZodModule :: ZodModule -> Text
 renderZodModule = renderZodModuleWith defaultRenderOptions
 
@@ -206,18 +247,26 @@ renderZodModuleWith opts (ZodModule decls) =
         Map.fromList [(zodDeclRawName d, zodDeclSchemaName d) | d <- decls]
       importSection = ["import { z } from \"zod\";" | renderImportLine opts]
       declSections = map (renderDecl opts schemaNameMap) decls
-   in T.intercalate "\n\n" (importSection <> declSections) <> "\n"
+      sections = importSection <> declSections
+   in if null sections
+        then ""
+        else T.intercalate "\n\n" sections <> "\n"
 
 renderDecl :: RenderOptions -> Map Text Text -> ZodDecl -> Text
 renderDecl opts schemaNameMap decl =
-  let body =
+  let rawBody =
         renderExprWith
+          opts
           0
           schemaNameMap
           (zodDeclCyclicPeers decl)
           (zodDeclDeclaredBefore decl)
           False
           (zodDeclExpr decl)
+      body =
+        if renderBrandNamedPrimitives opts && zodDeclIsNamed decl && isPrimitiveExpr (zodDeclExpr decl)
+          then rawBody <> ".brand<" <> quoteTS (zodDeclTypeName decl) <> ">()"
+          else rawBody
       constLine = "export const " <> zodDeclSchemaName decl <> " = " <> body <> ";"
       typeLine =
         "export type "
@@ -229,11 +278,23 @@ renderDecl opts schemaNameMap decl =
         then constLine <> "\n" <> typeLine
         else constLine
 
+isPrimitiveExpr :: ZodExpr -> Bool
+isPrimitiveExpr = \case
+  ZString _ -> True
+  ZNumber _ -> True
+  ZBoolean -> True
+  _ -> False
+
 -- | Render a standalone 'ZodExpr' without module declarations.
 renderZodExpr :: ZodExpr -> Text
-renderZodExpr = renderExprWith 0 Map.empty Set.empty Set.empty False
+renderZodExpr = renderZodExprWith defaultRenderOptions
+
+-- | Render a standalone 'ZodExpr' with explicit 'RenderOptions'.
+renderZodExprWith :: RenderOptions -> ZodExpr -> Text
+renderZodExprWith opts = renderExprWith opts 0 Map.empty Set.empty Set.empty False
 
 renderExprWith ::
+  RenderOptions ->
   Int ->
   Map Text Text ->
   Set Text ->
@@ -241,14 +302,16 @@ renderExprWith ::
   Bool ->
   ZodExpr ->
   Text
-renderExprWith indent schemaNameMap cyclicPeers declaredBefore inGetter = go
+renderExprWith opts indent schemaNameMap cyclicPeers declaredBefore inGetter = go
   where
     ind n = T.replicate (n * 2) " "
 
     go = \case
       ZString Nothing -> "z.string()"
       ZString (Just fmt) -> case fmt of
-        ZUUID -> "z.uuid()"
+        ZUUID -> case renderUuidStyle opts of
+          ZodUuid -> "z.uuid()"
+          ZodGuid -> "z.guid()"
         ZDateTime -> "z.iso.datetime({ offset: true })"
         ZDate -> "z.iso.date()"
         ZTime -> "z.iso.time()"
@@ -312,6 +375,7 @@ renderExprWith indent schemaNameMap cyclicPeers declaredBefore inGetter = go
               && not (Set.disjoint (zodExprRefs expr) cyclicPeers)
           innerExpr =
             renderExprWith
+              opts
               (if usesGetter then fieldIndent + 1 else fieldIndent)
               schemaNameMap
               cyclicPeers

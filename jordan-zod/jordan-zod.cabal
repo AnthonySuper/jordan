@@ -32,7 +32,8 @@ library
 test-suite jordan-zod-test
     import: build-deps
     build-depends:
-        hspec
+        directory
+      , hspec
       , jordan-zod
       , scientific
       , time

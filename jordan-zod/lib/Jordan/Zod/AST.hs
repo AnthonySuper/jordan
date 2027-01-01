@@ -9,11 +9,14 @@ module Jordan.Zod.AST
     ZodField (..),
     ZodExpr (..),
     ZodSchema (..),
+    ZodBundle (..),
     ZodDecl (..),
     ZodModule (..),
     fromJordanSchema,
     translateTypeDef,
     zodExprRefs,
+    zodSchema,
+    zodNamedSchema,
   )
 where
 
@@ -23,6 +26,7 @@ import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
+import qualified Data.Text as T
 import GHC.Generics (Generic)
 import Jordan.Schema
   ( DiscriminatorInfo (..),
@@ -87,11 +91,78 @@ data ZodSchema = ZodSchema
   }
   deriving (Show, Eq, Ord, Generic)
 
+data ZodBundle = ZodBundle
+  { zodBundleRoots :: Set Text,
+    zodBundleUnnamedRoots :: [ZodExpr],
+    zodBundleDefs :: Map Text ZodExpr
+  }
+  deriving (Show, Eq, Ord, Generic)
+
+instance Semigroup ZodBundle where
+  ZodBundle r1 u1 d1 <> ZodBundle r2 u2 d2 =
+    ZodBundle (Set.union r1 r2) (u1 <> u2) (Map.union d1 d2)
+
+instance Monoid ZodBundle where
+  mempty = ZodBundle Set.empty [] Map.empty
+
+zodSchema :: ZodSchema -> ZodBundle
+zodSchema (ZodSchema mName rootExpr defs) = case mName of
+  Just n ->
+    let defs' = if Map.member n defs then defs else Map.insert n rootExpr defs
+     in ZodBundle (Set.singleton n) [] defs'
+  Nothing ->
+    ZodBundle Set.empty [rootExpr] defs
+
+zodNamedSchema :: Text -> ZodSchema -> ZodBundle
+zodNamedSchema name (ZodSchema mOrigName rootExpr defs)
+  | mOrigName == Just name && Map.member name defs =
+      ZodBundle (Set.singleton name) [] defs
+  | not (Map.member name defs) =
+      ZodBundle (Set.singleton name) [] (Map.insert name rootExpr defs)
+  | otherwise =
+      let depKey = pickFresh (name <> "_dep") defs
+          renamedDefs =
+            Map.map (renameZodRef name depKey) $
+              case Map.lookup name defs of
+                Nothing -> defs
+                Just depExpr -> Map.insert depKey depExpr (Map.delete name defs)
+          renamedRoot = renameZodRef name depKey rootExpr
+       in ZodBundle (Set.singleton name) [] (Map.insert name renamedRoot renamedDefs)
+  where
+    pickFresh base m
+      | not (Map.member base m) = base
+      | otherwise = go (2 :: Int)
+      where
+        go i =
+          let cand = base <> T.pack (show i)
+           in if Map.member cand m then go (i + 1) else cand
+
+renameZodRef :: Text -> Text -> ZodExpr -> ZodExpr
+renameZodRef old new = go
+  where
+    go = \case
+      ZString fmt -> ZString fmt
+      ZNumber k -> ZNumber k
+      ZBoolean -> ZBoolean
+      ZNull -> ZNull
+      ZNever -> ZNever
+      ZLiteral t -> ZLiteral t
+      ZEnum ls -> ZEnum ls
+      ZArray item minI uniq -> ZArray (go item) minI uniq
+      ZTuple items -> ZTuple (map go items)
+      ZRecord v -> ZRecord (go v)
+      ZObject fields -> ZObject (Map.map (\f -> f {zFieldExpr = go (zFieldExpr f)}) fields)
+      ZUnion bs -> ZUnion (map go bs)
+      ZDiscriminatedUnion p bs -> ZDiscriminatedUnion p (map go bs)
+      ZNullable inner -> ZNullable (go inner)
+      ZRef r -> ZRef (if r == old then new else r)
+
 data ZodDecl = ZodDecl
   { zodDeclRawName :: Text,
     zodDeclTypeName :: Text,
     zodDeclSchemaName :: Text,
     zodDeclExpr :: ZodExpr,
+    zodDeclIsNamed :: Bool,
     zodDeclCyclicPeers :: Set Text,
     zodDeclDeclaredBefore :: Set Text
   }
