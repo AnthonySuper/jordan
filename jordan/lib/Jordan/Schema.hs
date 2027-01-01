@@ -768,7 +768,7 @@ compareOneOf opts fromDefs toDefs seen path xs ys =
               ]
           finalRightToLeft =
             foldl'
-              (\m (i, _) -> maybe m snd (augment adj i Set.empty m))
+              (\m (i, _) -> maybe m id (snd (augment adj i Set.empty m)))
               Map.empty
               lhsIndexed
           matchedLeft = Set.fromList (Map.elems finalRightToLeft)
@@ -782,21 +782,21 @@ compareOneOf opts fromDefs toDefs seen path xs ys =
       Int ->
       Set Int ->
       Map Int Int ->
-      Maybe (Set Int, Map Int Int)
+      (Set Int, Maybe (Map Int Int))
     augment adj u visited rightToLeft =
       go visited (Map.findWithDefault [] u adj)
       where
-        go _ [] = Nothing
+        go vis [] = (vis, Nothing)
         go vis (v : vs)
           | Set.member v vis = go vis vs
           | otherwise =
               let vis' = Set.insert v vis
                in case Map.lookup v rightToLeft of
-                    Nothing -> Just (vis', Map.insert v u rightToLeft)
+                    Nothing -> (vis', Just (Map.insert v u rightToLeft))
                     Just u' ->
                       case augment adj u' vis' rightToLeft of
-                        Just (vis'', rtl') -> Just (vis'', Map.insert v u rtl')
-                        Nothing -> go vis' vs
+                        (vis'', Just rtl') -> (vis'', Just (Map.insert v u rtl'))
+                        (vis'', Nothing) -> go vis'' vs
 
 renderSchemaDiff :: SchemaDiff -> Text
 renderSchemaDiff (SchemaDiff path kind) =
