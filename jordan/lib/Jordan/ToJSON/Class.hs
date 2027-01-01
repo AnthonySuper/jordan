@@ -37,8 +37,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Lazy as LT
 import qualified Data.Text.Lazy.Builder as TB
 import qualified Data.Text.Lazy.Builder.Int as TBi
-import Data.Time.Calendar (toGregorian)
-import Data.Time.Clock (UTCTime (..), diffTimeToPicoseconds)
+import Data.Time.Clock (UTCTime)
 import Data.Typeable (Proxy (..), TypeRep, Typeable, splitTyConApp, tyConModule, tyConName, typeRep, typeRepTyCon)
 import Data.UUID.Types (UUID)
 import qualified Data.UUID.Types as UUID
@@ -46,6 +45,7 @@ import Data.Void (Void, absurd)
 import qualified Data.Word as W
 import GHC.Generics
 import GHC.TypeLits (KnownSymbol, symbolVal)
+import Jordan.FromJSON.Class.Internal (formatUTCTimeRFC3339)
 import Jordan.Generic.Options
 
 -- | Basically just 'Data.Functor.Contravariant.Divisible.Decidable' but without
@@ -396,52 +396,6 @@ instance (ToJSON a, ToJSON b, ToJSON c, ToJSON d, ToJSON e) => ToJSON (a, b, c, 
 instance ToJSON UUID where
   toJSON = addSerializerFormat "uuid" $ contramap UUID.toText serializeText
   {-# INLINE toJSON #-}
-
-formatUTCTimeRFC3339 :: UTCTime -> Text
-formatUTCTimeRFC3339 (UTCTime day dt) =
-  LT.toStrict . TB.toLazyText $
-    yearB
-      <> TB.singleton '-'
-      <> pad2 m
-      <> TB.singleton '-'
-      <> pad2 d
-      <> TB.singleton 'T'
-      <> pad2 hh
-      <> TB.singleton ':'
-      <> pad2 mm
-      <> TB.singleton ':'
-      <> pad2 ss
-      <> fracB
-      <> TB.singleton 'Z'
-  where
-    (y, m, d) = toGregorian day
-    yearB
-      | y < 0 = TB.singleton '-' <> padYear (negate y)
-      | otherwise = padYear y
-    padYear n
-      | n < 10 = TB.fromString "000" <> TBi.decimal n
-      | n < 100 = TB.fromString "00" <> TBi.decimal n
-      | n < 1000 = TB.singleton '0' <> TBi.decimal n
-      | otherwise = TBi.decimal n
-    pad2 n
-      | n < 10 = TB.singleton '0' <> TBi.decimal n
-      | otherwise = TBi.decimal n
-    picosTotal = diffTimeToPicoseconds dt
-    (secsTotal, picos) = picosTotal `quotRem` 1000000000000
-    (hh, mm, ss)
-      | secsTotal >= 86400 = (23 :: Int, 59 :: Int, 60 :: Int)
-      | otherwise =
-          let s = fromIntegral secsTotal :: Int
-              (h, r) = s `quotRem` 3600
-              (mi, sc) = r `quotRem` 60
-           in (h, mi, sc)
-    fracB
-      | picos == 0 = mempty
-      | otherwise = TB.singleton '.' <> TB.fromString (stripTrailingZeros (pad12 picos))
-    pad12 n =
-      let s = show n
-       in Prelude.replicate (12 - Prelude.length s) '0' <> s
-    stripTrailingZeros = Prelude.reverse . Prelude.dropWhile (== '0') . Prelude.reverse
 
 instance ToJSON UTCTime where
   toJSON = addSerializerFormat "date-time" $ contramap formatUTCTimeRFC3339 serializeText

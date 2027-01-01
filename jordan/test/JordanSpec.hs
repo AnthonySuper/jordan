@@ -5,6 +5,7 @@ where
 
 import qualified Jordan.DiscriminatedSpec as DS
 import qualified Jordan.FromJSON.AttoparsecSpec as APS
+import qualified Jordan.FromJSON.Class.InternalSpec as CIS
 import qualified Jordan.FromJSON.FastSpec as FS
 import qualified Jordan.FromJSON.UnboxedReportingSpec as UR
 import qualified Jordan.GenericOptionsSpec as GOS
@@ -25,3 +26,4 @@ main = hspec $ do
   DS.spec
   GOS.spec
   SIS.spec
+  CIS.spec

@@ -51,6 +51,7 @@ library
     import: build-deps
     exposed-modules:
         Jordan.FromJSON.Class
+      , Jordan.FromJSON.Class.Internal
       , Jordan.FromJSON.Attoparsec
       , Jordan.FromJSON.Fast
       , Jordan.FromJSON.Internal.Attoparsec
@@ -86,6 +87,7 @@ test-suite jordan-test
     other-modules:
         Jordan.DiscriminatedSpec
       , Jordan.FromJSON.AttoparsecSpec
+      , Jordan.FromJSON.Class.InternalSpec
       , Jordan.FromJSON.FastSpec
       , Jordan.FromJSON.UnboxedReportingSpec
       , Jordan.GenericOptionsSpec
