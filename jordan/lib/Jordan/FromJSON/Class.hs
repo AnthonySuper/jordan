@@ -23,6 +23,7 @@
 module Jordan.FromJSON.Class where
 
 import Control.Applicative (Alternative (..))
+import Control.Monad (guard)
 import Data.Coerce
 import Data.Functor (($>))
 import Data.Functor.Const (Const (..))
@@ -386,30 +387,27 @@ parseUTCTimeRFC3339 input =
       (dayNum, s5) <- parseDigits 2 s4
       day <- fromGregorianValid year month dayNum
       (sep, s6) <- T.uncons s5
-      if sep == 'T' || sep == 't' then pure () else Nothing
+      guard (sep == 'T' || sep == 't')
       (hh, s7) <- parseDigits 2 s6
       s8 <- T.stripPrefix ":" s7
       (mm, s9) <- parseDigits 2 s8
       s10 <- T.stripPrefix ":" s9
       (ss, s11) <- parseDigits 2 s10
-      if hh <= 23 && mm <= 59 && ss <= 60 then pure () else Nothing
+      guard (hh <= 23 && mm <= 59 && ss <= 60)
       (picos, s12) <- case T.uncons s11 of
         Just ('.', fracRest) -> do
           let (fracDigits, afterFrac) = T.span isAsciiDigit fracRest
-          if T.null fracDigits
-            then Nothing
-            else pure (parseFractionPicos fracDigits, afterFrac)
+          guard (not (T.null fracDigits))
+          pure (parseFractionPicos fracDigits, afterFrac)
         _ -> pure (0, s11)
       tzMins <- parseTZ s12
       let localMins = hh * 60 + mm
           (dayDelta, utcMins) = divMod (localMins - tzMins) 1440
           utcDay = addDays (toInteger dayDelta) day
-      if ss == 60 && utcMins /= 1439
-        then Nothing
-        else
-          let secsTotal = toInteger (utcMins * 60 + ss)
-              dt = picosecondsToDiffTime (secsTotal * 1000000000000 + picos)
-           in pure (UTCTime utcDay dt)
+      guard (ss /= 60 || utcMins == 1439)
+      let secsTotal = toInteger (utcMins * 60 + ss)
+          dt = picosecondsToDiffTime (secsTotal * 1000000000000 + picos)
+      pure (UTCTime utcDay dt)
 
     isAsciiDigit c = c >= '0' && c <= '9'
 
@@ -448,11 +446,9 @@ parseUTCTimeRFC3339 input =
               Nothing -> Just (0, rest1)
               Just (':', r) -> parseDigits 2 r
               _ -> parseDigits 2 rest1
-            if T.null rest2 && tzh <= 23 && tzm <= 59
-              then
-                let total = tzh * 60 + tzm
-                 in Just (if sign == '+' then total else negate total)
-              else Nothing
+            guard (T.null rest2 && tzh <= 23 && tzm <= 59)
+            let total = tzh * 60 + tzm
+            pure (if sign == '+' then total else negate total)
       _ -> Nothing
 
 instance FromJSON UTCTime where
