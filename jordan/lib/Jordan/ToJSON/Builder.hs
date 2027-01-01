@@ -221,6 +221,33 @@ instance JSONSerializer JSONBuilder where
   serializeInt = JSONBuilder B.intDec
   {-# INLINE serializeInt #-}
 
+  serializeInt8 = JSONBuilder B.int8Dec
+  {-# INLINE serializeInt8 #-}
+
+  serializeInt16 = JSONBuilder B.int16Dec
+  {-# INLINE serializeInt16 #-}
+
+  serializeInt32 = JSONBuilder B.int32Dec
+  {-# INLINE serializeInt32 #-}
+
+  serializeInt64 = JSONBuilder B.int64Dec
+  {-# INLINE serializeInt64 #-}
+
+  serializeWord = JSONBuilder B.wordDec
+  {-# INLINE serializeWord #-}
+
+  serializeWord8 = JSONBuilder B.word8Dec
+  {-# INLINE serializeWord8 #-}
+
+  serializeWord16 = JSONBuilder B.word16Dec
+  {-# INLINE serializeWord16 #-}
+
+  serializeWord32 = JSONBuilder B.word32Dec
+  {-# INLINE serializeWord32 #-}
+
+  serializeWord64 = JSONBuilder B.word64Dec
+  {-# INLINE serializeWord64 #-}
+
   serializeInteger = JSONBuilder B.integerDec
   {-# INLINE serializeInteger #-}
 

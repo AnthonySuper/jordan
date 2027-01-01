@@ -59,3 +59,5 @@ test-suite jordan-openapi-test
         Jordan.OpenAPI.SpecDefs
     build-depends:
         hspec
+      , time
+      , uuid-types
