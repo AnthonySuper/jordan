@@ -379,12 +379,12 @@ parseUTCTimeRFC3339 input =
     Nothing -> Left ("Invalid RFC 3339 UTCTime: " <> input)
   where
     parseBody s0 = do
-      (year, s1) <- parseDigits 4 s0
+      (year, s1) <- parseYear s0
       s2 <- T.stripPrefix "-" s1
       (month, s3) <- parseDigits 2 s2
       s4 <- T.stripPrefix "-" s3
       (dayNum, s5) <- parseDigits 2 s4
-      day <- fromGregorianValid (toInteger year) month dayNum
+      day <- fromGregorianValid year month dayNum
       (sep, s6) <- T.uncons s5
       if sep == 'T' || sep == 't' then pure () else Nothing
       (hh, s7) <- parseDigits 2 s6
@@ -412,6 +412,17 @@ parseUTCTimeRFC3339 input =
            in pure (UTCTime utcDay dt)
 
     isAsciiDigit c = c >= '0' && c <= '9'
+
+    parseYear t =
+      let (neg, rest0) = case T.uncons t of
+            Just ('-', r) -> (True, r)
+            _ -> (False, t)
+          (digits, rest) = T.span isAsciiDigit rest0
+       in if T.length digits >= 4
+            then
+              let val = T.foldl' (\acc c -> acc * 10 + toInteger (fromEnum c - fromEnum '0')) 0 digits
+               in Just (if neg then negate val else val, rest)
+            else Nothing
 
     parseDigits n t
       | T.length prefix == n && T.all isAsciiDigit prefix =

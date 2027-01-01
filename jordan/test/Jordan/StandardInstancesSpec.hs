@@ -190,6 +190,11 @@ spec = describe "Standard FromJSON / ToJSON instances" $ do
       roundTripAll t0
       roundTripAll tFrac
       roundTripAll (Map.singleton t0 ("event" :: Text))
+      let tNegYear = UTCTime (fromGregorian (-42) 6 15) 3600
+          tFarFuture = UTCTime (fromGregorian 12345 12 31) 43200
+      roundTripAll tNegYear
+      roundTripAll tFarFuture
+      roundTripAll (Map.fromList [(tNegYear, 1 :: Int), (tFarFuture, 2)])
 
     it "accepts timezone offsets, lowercase t/z, and leap seconds" $ do
       let expected = UTCTime (fromGregorian 2026 1 15) 45296
