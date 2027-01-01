@@ -755,18 +755,48 @@ compareOneOf opts fromDefs toDefs seen path xs ys =
     branchesEqual a b =
       null (compareNodes opts fromDefs toDefs seen path a b)
 
-    matchBranches [] remYs = ([], remYs)
-    matchBranches (a : as) remYs =
-      case removeFirst (branchesEqual a) remYs of
-        Just remYs' -> matchBranches as remYs'
-        Nothing ->
-          let (uFrom, remYs') = matchBranches as remYs
-           in (a : uFrom, remYs')
+    -- Maximum bipartite matching via augmenting paths so union parity is
+    -- independent of branch order even when parityAllowOptionalNull makes
+    -- branch compatibility asymmetric.
+    matchBranches lhsList rhsList =
+      let lhsIndexed = zip [(0 :: Int) ..] lhsList
+          rhsIndexed = zip [(0 :: Int) ..] rhsList
+          adj =
+            Map.fromList
+              [ (i, [j | (j, y) <- rhsIndexed, branchesEqual x y])
+              | (i, x) <- lhsIndexed
+              ]
+          finalRightToLeft =
+            foldl'
+              (\m (i, _) -> maybe m snd (augment adj i Set.empty m))
+              Map.empty
+              lhsIndexed
+          matchedLeft = Set.fromList (Map.elems finalRightToLeft)
+          matchedRight = Map.keysSet finalRightToLeft
+          unmatchedL = [x | (i, x) <- lhsIndexed, not (Set.member i matchedLeft)]
+          unmatchedR = [y | (j, y) <- rhsIndexed, not (Set.member j matchedRight)]
+       in (unmatchedL, unmatchedR)
 
-    removeFirst _ [] = Nothing
-    removeFirst p (z : zs)
-      | p z = Just zs
-      | otherwise = (z :) <$> removeFirst p zs
+    augment ::
+      Map Int [Int] ->
+      Int ->
+      Set Int ->
+      Map Int Int ->
+      Maybe (Set Int, Map Int Int)
+    augment adj u visited rightToLeft =
+      go visited (Map.findWithDefault [] u adj)
+      where
+        go _ [] = Nothing
+        go vis (v : vs)
+          | Set.member v vis = go vis vs
+          | otherwise =
+              let vis' = Set.insert v vis
+               in case Map.lookup v rightToLeft of
+                    Nothing -> Just (vis', Map.insert v u rightToLeft)
+                    Just u' ->
+                      case augment adj u' vis' rightToLeft of
+                        Just (vis'', rtl') -> Just (vis'', Map.insert v u rtl')
+                        Nothing -> go vis' vs
 
 renderSchemaDiff :: SchemaDiff -> Text
 renderSchemaDiff (SchemaDiff path kind) =

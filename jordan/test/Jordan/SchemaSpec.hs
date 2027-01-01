@@ -483,6 +483,19 @@ spec = describe "Jordan.Schema" $ do
           s2 = JordanSchema (Just "A") (JordanRef "A") (Map.singleton "A" JordanInt)
       checkSchemas s1 s2 `shouldSatisfy` isLeft
 
+    it "matches union branches order-independently under optional-null asymmetry" $ do
+      let optNullObj =
+            JordanObject
+              (Map.singleton "x" (SchemaField (JordanOneOf [JordanString, JordanNull]) False Nothing))
+          optNonNullObj =
+            JordanObject
+              (Map.singleton "x" (SchemaField JordanString False Nothing))
+          fromU = JordanSchema Nothing (JordanOneOf [optNullObj, optNonNullObj]) Map.empty
+          toU1 = JordanSchema Nothing (JordanOneOf [optNullObj, optNonNullObj]) Map.empty
+          toU2 = JordanSchema Nothing (JordanOneOf [optNonNullObj, optNullObj]) Map.empty
+      checkSchemas fromU toU1 `shouldSatisfy` isRight
+      checkSchemas fromU toU2 `shouldSatisfy` isRight
+
   describe "QuickCheck properties" $ do
     it "checkSchemas is reflexive on arbitrary schemas" $
       property $
