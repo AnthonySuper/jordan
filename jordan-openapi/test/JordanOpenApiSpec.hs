@@ -21,6 +21,7 @@ import Jordan (FromJSON (..), ToJSON (..))
 import Jordan.OpenAPI (JordanToJSONSchema, getFromNamed, getToNamed)
 import Jordan.OpenAPI.SpecDefs
 import Optics.Operators ((^.))
+import Optics.Optic ((%))
 import Test.Hspec (Expectation, SpecWith, before, describe, hspec, it, shouldBe, shouldContain)
 
 main = do
@@ -29,6 +30,7 @@ main = do
     entryScenarios
     recursiveScenarios
     primitiveScenarios
+    discriminatorScenarios
 
 shouldMakeNamedTo ::
   (ToJSON a) =>
@@ -84,3 +86,91 @@ primitiveScenarios = describe "primitive FromJSON/ToJSON schema parity" $ do
     (fromF ^. #_schemaFormat) `shouldBe` Just "float"
     (toD ^. #_schemaFormat) `shouldBe` Just "double"
     (fromD ^. #_schemaFormat) `shouldBe` Just "double"
+
+discriminatorScenarios = describe "OpenAPI 3 discriminator support" $ do
+  it "names AsVariant schemas cleanly with required single-value string enum on type" $ do
+    let fromNS = evalDeclare (getFromNamed (Proxy @Hello)) mempty
+        toNS = evalDeclare (getToNamed (Proxy @Hello)) mempty
+    (fromNS ^. #_namedSchemaName) `shouldBe` Just "Jordan.OpenAPI.SpecDefs.Hello"
+    (toNS ^. #_namedSchemaName) `shouldBe` Just "Jordan.OpenAPI.SpecDefs.Hello"
+    (fromNS ^. #_namedSchemaSchema % #_schemaType) `shouldBe` Just OpenApiObject
+    (toNS ^. #_namedSchemaSchema % #_schemaType) `shouldBe` Just OpenApiObject
+    (fromNS ^. #_namedSchemaSchema % #_schemaRequired) `shouldContain` ["type"]
+    (toNS ^. #_namedSchemaSchema % #_schemaRequired) `shouldContain` ["type"]
+
+  it "emits discriminator and mapping for AsUnion (FromJSON and ToJSON)" $ do
+    let expectedDisc =
+          Just $
+            Discriminator
+              "type"
+              ( I.fromList
+                  [ ("hello", "#/components/schemas/Jordan.OpenAPI.SpecDefs.Hello"),
+                    ("bye", "#/components/schemas/Jordan.OpenAPI.SpecDefs.Bye")
+                  ]
+              )
+        expectedOneOf =
+          Just
+            [ Ref (Reference "Jordan.OpenAPI.SpecDefs.Hello"),
+              Ref (Reference "Jordan.OpenAPI.SpecDefs.Bye")
+            ]
+        fromS = evalDeclare (getFromNamed (Proxy @Greeting)) mempty ^. #_namedSchemaSchema
+        toS = evalDeclare (getToNamed (Proxy @Greeting)) mempty ^. #_namedSchemaSchema
+        fromDefs = execDeclare (getFromNamed (Proxy @Greeting)) mempty
+        toDefs = execDeclare (getToNamed (Proxy @Greeting)) mempty
+    (fromS ^. #_schemaOneOf) `shouldBe` expectedOneOf
+    (toS ^. #_schemaOneOf) `shouldBe` expectedOneOf
+    (fromS ^. #_schemaDiscriminator) `shouldBe` expectedDisc
+    (toS ^. #_schemaDiscriminator) `shouldBe` expectedDisc
+    I.keys fromDefs `shouldContain` ["Jordan.OpenAPI.SpecDefs.Hello", "Jordan.OpenAPI.SpecDefs.Bye"]
+    I.keys toDefs `shouldContain` ["Jordan.OpenAPI.SpecDefs.Hello", "Jordan.OpenAPI.SpecDefs.Bye"]
+
+  it "emits full discriminator mapping for nested AsUnion (FromJSON and ToJSON)" $ do
+    let expectedDisc =
+          Just $
+            Discriminator
+              "type"
+              ( I.fromList
+                  [ ("hello", "#/components/schemas/Jordan.OpenAPI.SpecDefs.Hello"),
+                    ("bye", "#/components/schemas/Jordan.OpenAPI.SpecDefs.Bye"),
+                    ("shout", "#/components/schemas/Jordan.OpenAPI.SpecDefs.Shout")
+                  ]
+              )
+        fromS = evalDeclare (getFromNamed (Proxy @Chat)) mempty ^. #_namedSchemaSchema
+        toS = evalDeclare (getToNamed (Proxy @Chat)) mempty ^. #_namedSchemaSchema
+        fromDefs = execDeclare (getFromNamed (Proxy @Chat)) mempty
+        toDefs = execDeclare (getToNamed (Proxy @Chat)) mempty
+    (fromS ^. #_schemaDiscriminator) `shouldBe` expectedDisc
+    (toS ^. #_schemaDiscriminator) `shouldBe` expectedDisc
+    I.keys fromDefs
+      `shouldContain` [ "Jordan.OpenAPI.SpecDefs.Greeting",
+                        "Jordan.OpenAPI.SpecDefs.Hello",
+                        "Jordan.OpenAPI.SpecDefs.Bye",
+                        "Jordan.OpenAPI.SpecDefs.Shout"
+                      ]
+    I.keys toDefs
+      `shouldContain` [ "Jordan.OpenAPI.SpecDefs.Greeting",
+                        "Jordan.OpenAPI.SpecDefs.Hello",
+                        "Jordan.OpenAPI.SpecDefs.Bye",
+                        "Jordan.OpenAPI.SpecDefs.Shout"
+                      ]
+
+  it "emits discriminator for hand-written tagged unions with named branches" $ do
+    let expectedDisc =
+          Just $
+            Discriminator
+              "kind"
+              ( I.fromList
+                  [ ("alpha", "#/components/schemas/HandTagged.Alpha"),
+                    ("beta", "#/components/schemas/HandTagged.Beta")
+                  ]
+              )
+        fromS = evalDeclare (getFromNamed (Proxy @HandTagged)) mempty ^. #_namedSchemaSchema
+        toS = evalDeclare (getToNamed (Proxy @HandTagged)) mempty ^. #_namedSchemaSchema
+    (fromS ^. #_schemaDiscriminator) `shouldBe` expectedDisc
+    (toS ^. #_schemaDiscriminator) `shouldBe` expectedDisc
+
+  it "does not emit discriminator for inline (unnamed) branches or non-tagged unions" $ do
+    let inlineS = evalDeclare (getFromNamed (Proxy @InlineTagged)) mempty ^. #_namedSchemaSchema
+        eitherS = evalDeclare (getFromNamed (Proxy @(Either File Directory))) mempty ^. #_namedSchemaSchema
+    (inlineS ^. #_schemaDiscriminator) `shouldBe` Nothing
+    (eitherS ^. #_schemaDiscriminator) `shouldBe` Nothing

@@ -25,12 +25,13 @@ import qualified Data.HashMap.Strict.InsOrd.Compat as InsOrd
 #else
 import qualified Data.HashMap.Strict.InsOrd as InsOrd
 #endif
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.OpenApi.Declare
 import Data.OpenApi.Internal
 import Data.OpenApi.Internal.Schema (rename, unname, unnamed)
 import Data.OpenApi.Optics
 import Data.Proxy (Proxy (..))
+import qualified Data.Set as Set
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeUtf8, encodeUtf8)
 import GHC.Generics
@@ -146,9 +147,11 @@ newtype JSONSchema a = JSONSchema
   deriving (Functor, Contravariant) via (ConstDeclare (Definitions Schema) NamedSchema)
 
 instance Semigroup (JSONSchema a) where
-  a <> b =
-    JSONSchema . fmap unnamed $
-      combineSchemas <$> getRefDef (getJSONSchema a) <*> getRefDef (getJSONSchema b)
+  a <> b = JSONSchema $ do
+    lhs <- getRefDef (getJSONSchema a)
+    rhs <- getRefDef (getJSONSchema b)
+    defs <- looks id
+    pure . unnamed $ addDiscriminator defs (combineSchemas lhs rhs)
 
 instance Selectable JSONSchema where
   giveUp = mempty
@@ -183,6 +186,60 @@ combineSchemas = curry $ \case
   (Ref a, Inline b) ->
     (#_schemaOneOf ?~ [Ref a] <> fromMaybe [Inline b] (_schemaOneOf b)) mempty
   (Ref a, Ref b) -> (#_schemaOneOf ?~ [Ref a, Ref b]) mempty
+
+addDiscriminator :: Definitions Schema -> Schema -> Schema
+addDiscriminator defs schema =
+  case _schemaOneOf schema of
+    Just branches@(_ : _ : _) ->
+      case inferDiscriminator defs branches of
+        Just disc -> (#_schemaDiscriminator ?~ disc) schema
+        Nothing -> schema
+    _ -> schema
+
+inferDiscriminator :: Definitions Schema -> [Referenced Schema] -> Maybe Discriminator
+inferDiscriminator defs branches = do
+  refNames <- traverse extractRef branches
+  branchCands <- traverse (branchDiscriminatorCandidates defs) refNames
+  case branchCands of
+    [] -> Nothing
+    firstCands : restCands ->
+      listToMaybe
+        [ Discriminator propName (InsOrd.fromList allMappings)
+        | (propName, firstMappings) <- firstCands,
+          Just restMappings <- [traverse (lookup propName) restCands],
+          let allMappings = firstMappings <> concat restMappings,
+          hasUniqueKeys allMappings
+        ]
+  where
+    extractRef (Ref (Reference name)) = Just name
+    extractRef (Inline _) = Nothing
+
+    hasUniqueKeys pairs =
+      let keys = map fst pairs
+       in Set.size (Set.fromList keys) == length keys
+
+branchDiscriminatorCandidates ::
+  Definitions Schema ->
+  T.Text ->
+  Maybe [(T.Text, [(T.Text, T.Text)])]
+branchDiscriminatorCandidates defs refName = do
+  schema <- InsOrd.lookup refName defs
+  case _schemaDiscriminator schema of
+    Just (Discriminator propName mapping)
+      | not (InsOrd.null mapping) ->
+          Just [(propName, InsOrd.toList mapping)]
+    _
+      | _schemaType schema == Just OpenApiObject ->
+          let refTarget = T.pack "#/components/schemas/" <> refName
+              cands =
+                [ (propName, [(tagVal, refTarget)])
+                | propName <- _schemaRequired schema,
+                  Just (Inline propSchema) <- [InsOrd.lookup propName (_schemaProperties schema)],
+                  _schemaType propSchema == Just OpenApiString,
+                  Just [Aeson.String tagVal] <- [_schemaEnum propSchema]
+                ]
+           in Just cands
+      | otherwise -> Nothing
 
 getJSONRef ::
   forall a.
