@@ -162,6 +162,7 @@ data ZodDecl = ZodDecl
     zodDeclTypeName :: Text,
     zodDeclSchemaName :: Text,
     zodDeclExpr :: ZodExpr,
+    zodDeclIsNamed :: Bool,
     zodDeclCyclicPeers :: Set Text,
     zodDeclDeclaredBefore :: Set Text
   }

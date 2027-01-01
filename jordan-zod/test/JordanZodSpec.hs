@@ -258,6 +258,11 @@ main = hspec $ do
           noSuffix = renderZodSchemaWith noSuffixOpts (fromJSONZod (Proxy @PlayerId))
       noSuffix `shouldSatisfy` T.isInfixOf "export const PlayerId = z.uuid().brand<\"PlayerId\">();"
 
+      -- Unnamed fallback root primitives are not branded
+      let unnamedPrim = renderZodSchemaWith brandOpts (fromJSONZod (Proxy @Text))
+      unnamedPrim `shouldSatisfy` T.isInfixOf "export const RootSchema = z.string();"
+      unnamedPrim `shouldNotSatisfy` T.isInfixOf ".brand<"
+
     it "supports ZodGuid vs ZodUuid in renderUuidStyle" $ do
       let guidOpts = defaultRenderOptions {renderUuidStyle = ZodGuid}
       renderZodExpr (zodSchemaRoot (fromJSONZod (Proxy @UUID))) `shouldBe` "z.uuid()"

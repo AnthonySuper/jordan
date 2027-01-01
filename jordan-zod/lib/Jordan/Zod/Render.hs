@@ -75,22 +75,22 @@ buildZodBundle = buildZodBundleWith defaultRenderOptions
 
 buildZodBundleWith :: RenderOptions -> ZodBundle -> ZodModule
 buildZodBundleWith opts bundle =
-  let (roots, allDefs) = ensureBundleDefs (renderRootFallbackName opts) bundle
+  let (roots, syntheticRoots, allDefs) = ensureBundleDefs (renderRootFallbackName opts) bundle
       reachable = reachableZodDefsMulti roots allDefs
       sccs = zodSCCs reachable
       orderedNames = concatMap (orderSCC reachable) sccs
       cyclicPeerMap = buildCyclicPeerMap sccs
       nameMap = assignTypeNames orderedNames
-      decls = buildDecls opts reachable cyclicPeerMap nameMap orderedNames
+      decls = buildDecls opts syntheticRoots reachable cyclicPeerMap nameMap orderedNames
    in ZodModule decls
 
-ensureBundleDefs :: Text -> ZodBundle -> (Set Text, Map Text ZodExpr)
+ensureBundleDefs :: Text -> ZodBundle -> (Set Text, Set Text, Map Text ZodExpr)
 ensureBundleDefs fallback (ZodBundle namedRoots unnamedRoots defs) =
-  foldl' addUnnamed (namedRoots, defs) unnamedRoots
+  foldl' addUnnamed (namedRoots, Set.empty, defs) unnamedRoots
   where
-    addUnnamed (rootsAcc, defsAcc) expr =
+    addUnnamed (rootsAcc, synthAcc, defsAcc) expr =
       let fresh = pickFresh fallback defsAcc
-       in (Set.insert fresh rootsAcc, Map.insert fresh expr defsAcc)
+       in (Set.insert fresh rootsAcc, Set.insert fresh synthAcc, Map.insert fresh expr defsAcc)
 
     pickFresh base m
       | not (Map.member base m) = base
@@ -193,12 +193,13 @@ isTsReserved =
 
 buildDecls ::
   RenderOptions ->
+  Set Text ->
   Map Text ZodExpr ->
   Map Text (Set Text) ->
   Map Text Text ->
   [Text] ->
   [ZodDecl]
-buildDecls opts defs cyclicPeerMap nameMap = go Set.empty
+buildDecls opts syntheticRoots defs cyclicPeerMap nameMap = go Set.empty
   where
     go _ [] = []
     go declared (raw : rest) =
@@ -212,6 +213,7 @@ buildDecls opts defs cyclicPeerMap nameMap = go Set.empty
                 zodDeclTypeName = typeName,
                 zodDeclSchemaName = schemaIdent,
                 zodDeclExpr = expr,
+                zodDeclIsNamed = not (Set.member raw syntheticRoots),
                 zodDeclCyclicPeers = peers,
                 zodDeclDeclaredBefore = declared
               }
@@ -262,7 +264,7 @@ renderDecl opts schemaNameMap decl =
           False
           (zodDeclExpr decl)
       body =
-        if renderBrandNamedPrimitives opts && isPrimitiveExpr (zodDeclExpr decl)
+        if renderBrandNamedPrimitives opts && zodDeclIsNamed decl && isPrimitiveExpr (zodDeclExpr decl)
           then rawBody <> ".brand<" <> quoteTS (zodDeclTypeName decl) <> ">()"
           else rawBody
       constLine = "export const " <> zodDeclSchemaName decl <> " = " <> body <> ";"
